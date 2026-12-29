@@ -51,11 +51,11 @@ Starts after B9. A1 to A3 run against the backend on your machine, so they do no
 
 | Done | Task | Scope | Requirements | Done when |
 | --- | --- | --- | --- | --- |
-| [ ] | **A0 App standards** | Agree the app's own choices before any code: structure, state, errors, storage, testing, flavors, release. Start from `docs/reference/technical-architecture.md` | none | `mobile-app/docs/app-standards.md` is agreed |
+| [x] | **A0 App standards** | Agree the app's own choices before any code: structure, state, errors, storage, testing, flavors, release. Start from `docs/reference/technical-architecture.md` | none | `mobile-app/docs/app-standards.md` is agreed |
 | [ ] | **A1 App skeleton** | Flutter project, dev/staging/prod flavors, theme from the colour palette, navigation, CI | none | The app opens on a real Android phone |
 | [ ] | **A2 API client** | Generated Dart client, token storage, one refresh at a time, error handling, update screen | AUTH-06 | The app stays signed in after its access token expires |
 | [ ] | **A3 Email sign-in and onboarding** | Email and code screens, age, handle, name and bio, empty feed | AUTH-02 to 05 | A new user reaches the empty feed on a real phone |
-| [ ] | **A4 Google and Apple sign-in** | Both buttons, with nonce. Needs B10 | AUTH-01, AUTH-09 | Google works on Android; Google and Apple work on an iPhone |
+| [ ] | **A4 Google and Apple sign-in** | Both buttons, with nonce. Needs B10, and B12 for the iPhone, which can only reach the staging backend | AUTH-01, AUTH-09 | Google works on Android; Google and Apple work on an iPhone |
 | [ ] | **A5 Settings** | Edit profile, sign out, delete account. Needs B11 | AUTH-04, 05, 06, 08 | All three work on a real phone |
 
 **Phase demo:** a new user signs up on a real Android phone and a real iPhone, against staging, and reaches an empty feed.
@@ -73,6 +73,5 @@ Split into tasks when the phase before is nearly finished, so the list uses what
 
 ## To sort out
 
-- [ ] Building for iOS needs macOS and the development machine runs Linux. Choose how to build and test on an iPhone (A0).
 - [ ] Choose the local photo storage for development (Phase 3).
 - [ ] The database design says the role catalogue lives in the Group module; topic 10 moved it to `authz`. Update the original document first, then the copy (before Phase 2).
