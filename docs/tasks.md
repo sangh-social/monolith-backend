@@ -25,7 +25,7 @@ The `draft` branch holds the first version of the backend, written before the st
 
 | Done | Task | Scope | Topics | Done when |
 | --- | --- | --- | --- | --- |
-| [ ] | **B1 Repo setup** | Go module, Makefile, Docker Compose (Postgres 17, MinIO), linters, git hooks, CI checks, `CLAUDE.md`, README, `staging` and `main` branches | 17, 18 | `make up` and `make check` pass locally and in CI |
+| [ ] | **B1 Repo setup** | Go module, Makefile, Docker Compose (Postgres 17), linters, git hooks, CI checks, `CLAUDE.md`, README, `staging` and `main` branches | 17, 18 | `make up` and `make check` pass locally and in CI |
 | [ ] | **B2 Config and logging** | Typed config, `.env.example`, SSM loading, secret type; slog with redaction and request fields | 1, 2, 3 | A bad config lists every problem; tests prove secrets are never printed |
 | [ ] | **B3 Errors and HTTP server** | `apperr` kinds, error response with request id, middleware, `/healthz`, clean shutdown | 3, 4, 11, 15 | `/healthz` answers locally; a panic gives a 500 with a request id that finds its log line |
 | [ ] | **B4 Database** | pgx pool, `InTx` with deadlock retry, `sangh migrate`, one schema per module, named constraints, database users, sqlc, test database setup | 7, 8, 14 | Migrations run up, down, up; the app user cannot delete user content |
@@ -74,6 +74,5 @@ Split into tasks when the phase before is nearly finished, so the list uses what
 ## To sort out
 
 - [ ] Building for iOS needs macOS and the development machine runs Linux. Choose how to build and test on an iPhone (A0).
-- [ ] Topic 1 says `main` deploys to staging and a tag deploys to production; topic 18 replaced this with the `staging` and `main` branches. Correct topic 1 (B1).
-- [ ] The root `CLAUDE.md` still says there is no code, and uses the old repo names (B1).
+- [ ] Choose the local photo storage for development (Phase 3).
 - [ ] The database design says the role catalogue lives in the Group module; topic 10 moved it to `authz`. Update the original document first, then the copy (before Phase 2).

@@ -1,0 +1,57 @@
+# Lint rules from docs/engineering-standards.md, topic 17.
+version: "2"
+
+linters:
+  default: none
+  enable:
+    - bodyclose
+    - contextcheck
+    - errcheck
+    - errorlint
+    - exhaustive
+    - forbidigo
+    - gosec
+    - govet
+    - noctx
+    - sqlclosecheck
+    - staticcheck
+  settings:
+    exhaustive:
+      default-signifies-exhaustive: true
+    forbidigo:
+      forbid:
+        - pattern: ^time\.Now$
+          msg: use the injected clock (topic 6)
+        - pattern: ^fmt\.Print(f|ln)?$
+          msg: use slog (topic 3)
+        - pattern: ^log\.(Print|Fatal|Panic)(f|ln)?$
+          msg: use slog (topic 3)
+        - pattern: ^os\.(Getenv|LookupEnv|Environ)$
+          msg: read settings from config (topic 2)
+        - pattern: ^panic$
+          msg: return an error (topic 4)
+  exclusions:
+    generated: strict
+    rules:
+      - path: ^internal/platform/clock/
+        linters: [forbidigo]
+        text: time\.Now
+      - path: ^internal/platform/config/
+        linters: [forbidigo]
+        text: os\.
+      - path: ^cmd/sangh/main\.go$
+        linters: [forbidigo]
+        text: panic
+
+formatters:
+  enable:
+    - gofumpt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/sangh-app/monolith-backend
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

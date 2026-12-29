@@ -1,0 +1,22 @@
+# Local services for development only.
+name: sangh
+
+services:
+  postgres:
+    image: postgres:17.12-alpine
+    environment:
+      POSTGRES_DB: sangh
+      POSTGRES_USER: sangh
+      POSTGRES_PASSWORD: sangh # local only
+    ports:
+      - "127.0.0.1:5432:5432" # reachable from this machine only
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U sangh -d sangh"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  postgres:

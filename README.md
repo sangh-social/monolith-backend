@@ -1,0 +1,21 @@
+# Sangh monolith backend
+
+The backend for Sangh, a group-first social app: Go, Fiber and PostgreSQL, built as a modular monolith. It is at an early stage; see [the task list](docs/tasks.md).
+
+## Start
+
+You need Go, Docker and Make. Go downloads the exact version the project uses.
+
+```sh
+make setup   # git hooks and modules, once
+make up      # start Postgres on localhost:5432
+make check   # everything CI runs
+```
+
+Run `make` to list every command.
+
+## Read more
+
+- [Engineering standards](docs/engineering-standards.md): how the code is built and run
+- [Tasks](docs/tasks.md): what is done and what is next
+- [Security](SECURITY.md): how to report a problem
