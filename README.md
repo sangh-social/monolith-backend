@@ -7,10 +7,12 @@ The backend for Sangh, a group-first social app: Go, Fiber and PostgreSQL, built
 You need Go, Docker and Make. Go downloads the exact version the project uses.
 
 ```sh
-make setup   # git hooks and modules, once
+make setup   # git hooks, modules and .env, once
 make up      # start Postgres on localhost:5432
 make check   # everything CI runs
 ```
+
+Settings are read from `.env`, which `make setup` copies from [.env.example](.env.example). `make keys` prints a new signing key.
 
 Run `make` to list every command.
 

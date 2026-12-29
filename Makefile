@@ -25,15 +25,19 @@ GITLEAKS   := docker run --rm --user $(shell id -u):$(shell id -g) -v $(CURDIR):
               ghcr.io/gitleaks/gitleaks:$(GITLEAKS_VERSION)
 
 .DEFAULT_GOAL := help
-.PHONY: help setup up down fmt lint tidy-check test test-unit vuln secrets secrets-staged check
+.PHONY: help setup keys up down fmt lint tidy-check test test-unit vuln secrets secrets-staged check
 
 help: ## List the commands
 	@grep -hE '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-16s %s\n", $$1, $$2}'
 
-setup: ## Install the git hooks and download modules (run once after cloning)
+setup: ## Install the git hooks, download modules, create .env (run once after cloning)
+	@test -e .env || cp .env.example .env
 	go mod download
 	GOTOOLCHAIN=$(GO_TOOLCHAIN) GOBIN=$(CURDIR)/bin go install github.com/evilmartians/lefthook/v2@$(LEFTHOOK_VERSION)
 	./bin/lefthook install
+
+keys: ## Print a new JWT_KEY for .env
+	@echo "JWT_KEY=$$(openssl rand -base64 32)"
 
 up: ## Start local services (Postgres)
 	docker compose up -d --wait

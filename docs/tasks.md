@@ -41,7 +41,7 @@ The `draft` branch holds the first version of the backend, written before the st
 | [ ] | **B9 Email-code sign-in** | Send and verify codes, mailer (log and SES), HMAC of the email, review account, `make token` | 9, 13, 16; AUTH-02 | Full sign-in works with curl, with the code read from the log |
 | [ ] | **B10 Google and Apple sign-in** | Token and nonce checks, linking by verified email, encrypted Apple refresh token | 9, 16; AUTH-01, AUTH-09 | Tests with locally signed tokens pass, including linking and refused tokens |
 | [ ] | **B11 Onboarding, profile, deletion** | Age, handle, name and bio, onboarding gate, devices, delete and restore, Apple revoke | 9, 11; AUTH-03, 04, 05, 08, 10 | Sign up, onboard, delete and return works end to end through the API |
-| [ ] | **B12 Staging deployment** | `sangh-infra` Terraform for staging, Neon, deploy pipeline, smoke test, alarms, runbooks | 15, 16, 18, 19 | Merging to `staging` deploys, and `/healthz` answers over the internet |
+| [ ] | **B12 Staging deployment** | `sangh-infra` Terraform for staging, Neon, deploy pipeline, smoke test, alarms, runbooks. Both Lambda roles need `ssm:GetParametersByPath` and decryption on `/sangh/<env>/`; the migrator login must be stored outside that path, where the Lambdas cannot read it | 15, 16, 18, 19 | Merging to `staging` deploys, and `/healthz` answers over the internet |
 
 B12 may be split: AWS infrastructure first, then the deploy pipeline. Profile photo upload waits for the media module in Phase 3.
 

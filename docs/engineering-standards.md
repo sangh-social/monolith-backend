@@ -35,13 +35,13 @@ All settings come from environment variables, read once at startup into one type
 | Library | `caarlos0/env` | Small, no dependencies; typed struct with defaults and required fields | Viper (big, built around files); plain `os.Getenv` (hand-written parsing) |
 | Picking the environment | `APP_ENV` = `dev`, `staging` or `production`; no default | One switch; a function that forgot it stops instead of acting like dev | A `--env` flag: a second mechanism |
 | Dev settings | Git-ignored `.env`, read with `joho/godotenv` only when `APP_ENV` is not set (never overrides variables already set) | `make run` works with no setup; AWS always sets `APP_ENV`, so it never reads a stray `.env` | Exporting variables by hand |
-| Staging and production secrets | SSM Parameter Store: everything under `/sangh/<env>/` read in one call at cold start; `/sangh/production/JWT_KEY` becomes `JWT_KEY` | Secrets stay encrypted in AWS and never pass through Terraform state | Secrets as Lambda variables set by Terraform |
-| Checking | Validate at startup and list every problem at once; staging and production also refuse unsafe values (email to log, no CloudFront secret, in-process queue) | Bad settings stop the program before it serves anyone | Checking on first use |
+| Staging and production secrets | SSM Parameter Store: everything under `/sangh/<env>/` read at cold start, page by page (AWS returns at most 10 at a time); `/sangh/production/JWT_KEY` becomes `JWT_KEY` | Secrets stay encrypted in AWS and never pass through Terraform state | Secrets as Lambda variables set by Terraform |
+| Checking | Validate at startup and list every problem at once; staging and production also refuse unsafe values (email to log, a missing or short CloudFront secret, the example `JWT_KEY`, in-process queue) | Bad settings stop the program before it serves anyone | Checking on first use |
 | Leaks | Secret fields have a type that prints as `[redacted]`; config is never logged | Logging the struct by mistake leaks nothing | — |
 | Key rotation | Optional `JWT_KEY_PREVIOUS`, accepted alongside `JWT_KEY` for verification; new tokens use `JWT_KEY` | Rotate the signing key without signing everyone out | One key only |
 | Documentation | Committed `.env.example` with a comment per setting and dev-safe values; a test fails if it misses a field of `Config`. `make keys` generates fresh dev keys | The list of settings cannot drift from the code | — |
 
-Startup order in `config.Load`: (1) if `APP_ENV` is unset, load `.env`; still unset is an error. (2) In staging and production, load SSM parameters into the environment. (3) Parse into `Config`. (4) Validate.
+Startup order in `config.Load`: (1) if `APP_ENV` is unset, load `.env`; still unset is an error. (2) In staging and production, read the SSM parameters; they win over Lambda variables, except `APP_ENV`. (3) Parse into `Config`. (4) Validate. The sources are merged in memory, never written to the process environment, so child processes do not inherit secrets. A variable set to nothing counts as unset.
 
 ## 3. Logging (2026-12-28)
 
@@ -58,7 +58,7 @@ Levels: `debug` = detail for diagnosing; `info` = one line per request plus impo
 - **One `info` line per finished request:** time, level, `msg:"request"`, `request_id`, `method`, `path`, `operation`, `status`, `ms`, `user_id`, `ip`. Health check and warm-up calls are not logged.
 - **Request fields are added automatically.** Middleware puts `request_id` and `user_id` in the context; a slog handler wrapper adds them to every `log.InfoContext(ctx, ...)` line. The logger is passed into modules like the config; no global. The request id is saved with each outbox event, so a background job logs the id of the request that caused it.
 - **Errors are logged once, at the edge.** Module code wraps errors with context (`fmt.Errorf("load user: %w", err)`) and returns them. Only the HTTP error handler and the worker log them, with the full chain. 4xx responses are not logged as errors; the request line shows them.
-- **Never logged:** tokens, login codes, keys, passwords, email addresses, and the text of posts, comments and messages. Users appear by id. The handler wrapper blanks fields named `token`, `code`, `password`, `email`, `authorization` (and similar) as a safety net. IP addresses are logged in the request line for abuse investigation and expire with the logs.
+- **Never logged:** tokens, login codes, keys, passwords, email addresses, and the text of posts, comments and messages. Users appear by id. As a safety net, the logger blanks fields whose name contains `token`, `password`, `secret`, `authorization`, `cookie`, `email`, `api_key`, `private_key` or `jwt_key`, is exactly `otp` or `body`, or ends in `code` (except `error_code`, `status_code` and `exit_code`). It cannot see inside messages, errors or whole structs. Log an error's code as `error_code`, because `code` is blanked. IP addresses are logged in the request line for abuse investigation and expire with the logs.
 - Error alerts (Sentry), tracing and metrics belong to the observability topic.
 
 ## 4. Error handling (2026-12-28)
