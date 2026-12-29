@@ -50,7 +50,7 @@ formatters:
   settings:
     goimports:
       local-prefixes:
-        - github.com/sangh-app/monolith-backend
+        - github.com/sangh-social/monolith-backend
 
 issues:
   max-issues-per-linter: 0

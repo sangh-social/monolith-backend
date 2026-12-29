@@ -1,4 +1,4 @@
-module github.com/sangh-app/monolith-backend
+module github.com/sangh-social/monolith-backend
 
 go 1.27.0
 
