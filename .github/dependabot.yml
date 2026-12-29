@@ -1,0 +1,19 @@
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    target-branch: staging
+    schedule: {interval: weekly}
+    groups:
+      go: {patterns: ["*"]}
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: staging
+    schedule: {interval: weekly}
+  - package-ecosystem: docker-compose
+    directory: /
+    target-branch: staging
+    schedule: {interval: weekly}
+    ignore:
+      - dependency-name: postgres # stays on 17, the same as Neon
+        update-types: ["version-update:semver-major"]

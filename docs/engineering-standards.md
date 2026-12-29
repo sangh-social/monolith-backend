@@ -8,11 +8,11 @@ Three environments: **dev**, **staging**, **production**. `APP_ENV` accepts only
 
 | | dev | staging | production |
 | --- | --- | --- | --- |
-| Runs on | Your machine: the Go binary plus Docker Compose (Postgres, MinIO) | AWS, same setup as production | AWS Singapore (`ap-southeast-1`) |
+| Runs on | Your machine: the Go binary plus Docker Compose (Postgres; photo storage from Phase 3) | AWS, same setup as production | AWS Singapore (`ap-southeast-1`) |
 | Data | Seed script | Fake data from a seed script | Real data, never copied elsewhere |
 | Email | Printed to the log | SES (sandbox) | SES |
 | Queue | In-process | SQS | SQS |
-| Photos | MinIO | S3 `sangh-staging-*` | S3 `sangh-production-*` |
+| Photos | Local S3-compatible storage, chosen in Phase 3 | S3 `sangh-staging-*` | S3 `sangh-production-*` |
 | Database | Docker Postgres | Neon, separate from production (own project or an empty, schema-only branch, never a copy of production) | Neon |
 | Logs | Readable text, debug | JSON, debug | JSON, info |
 | Sign-in, push | Test clients | Staging OAuth clients, Firebase `sangh-staging` | Production OAuth clients, Firebase `sangh-prod` |
@@ -22,7 +22,7 @@ Three environments: **dev**, **staging**, **production**. `APP_ENV` accepts only
 - **Tests are a command, not an environment.** `make test` needs only Docker: tests start a throwaway Postgres container (or reuse the dev one) and give each test a fresh database. Tests build their own settings in code with fake keys and fake email and push. CI runs the same command.
 - **One AWS account.** Every resource is named by environment (`sangh-staging-api`, `sangh-production-api`), and each environment's IAM role can reach only its own resources.
 - **Secrets** live in SSM Parameter Store under `/sangh/staging/` and `/sangh/production/`, and the app reads them at cold start. They never pass through Terraform, whose state file would hold them in plain text. Normal settings are Lambda environment variables set by Terraform. In dev, both come from a git-ignored `.env`, documented by the committed `.env.example`.
-- **Deploys:** merging to `main` deploys to staging; a version tag deploys the same image to production.
+- **Deploys:** the `staging` branch deploys to staging and `main` to production, using the same image (topic 18).
 - **Mobile app:** matching build flavors (dev, staging, prod), each with its own API address, app id and Firebase config.
 
 ## 2. Configuration (2026-12-28)
@@ -571,7 +571,7 @@ Already covered elsewhere: tokens and sessions (9), authorization (10), validati
 
 | Part | Choice | Why | Not chosen |
 | --- | --- | --- | --- |
-| Services | docker-compose with Postgres and MinIO | Presigned POST uploads work locally as on S3 | LocalStack; a real dev bucket |
+| Services | docker-compose with Postgres; an S3-compatible store joins in Phase 3 (MinIO was the first choice; check it still publishes images) | Presigned POST uploads must work locally as on S3 | LocalStack; a real dev bucket |
 | Postgres | 17 everywhere: compose, tests, Neon | Same behaviour in every environment | Mixed versions (tests used 16) |
 | Queue, schedules, email, push | In-process; emails and pushes printed to the log | No AWS needed | — |
 | Signing in | Email code shown in the log; `make token HANDLE=…` prints an access token | No Google/Apple setup for daily work | — |
