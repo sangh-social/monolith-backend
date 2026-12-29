@@ -14,7 +14,15 @@ DOCKER_RUN := docker run --rm --user $(shell id -u):$(shell id -g) -v $(CURDIR):
 GOLANGCI   := $(DOCKER_RUN) -v $(CACHE):/cache -e HOME=/cache -e GOCACHE=/cache/go-build \
               -e GOMODCACHE=/cache/mod -e GOLANGCI_LINT_CACHE=/cache/golangci \
               golangci/golangci-lint:$(GOLANGCI_VERSION) golangci-lint
-GITLEAKS   := $(DOCKER_RUN) ghcr.io/gitleaks/gitleaks:$(GITLEAKS_VERSION)
+
+# The secret scan sees the repo at its real path, along with the shared git folder,
+# so it also works in a git worktree. GIT_INDEX_FILE is the temporary index that
+# `git commit -a` and `git commit <file>` use. Without these, gitleaks scans nothing
+# and still passes.
+GIT_COMMON := $(shell git rev-parse --path-format=absolute --git-common-dir)
+GITLEAKS   := docker run --rm --user $(shell id -u):$(shell id -g) -v $(CURDIR):$(CURDIR) \
+              -v $(GIT_COMMON):$(GIT_COMMON) -w $(CURDIR) $(if $(GIT_INDEX_FILE),-e GIT_INDEX_FILE) \
+              ghcr.io/gitleaks/gitleaks:$(GITLEAKS_VERSION)
 
 .DEFAULT_GOAL := help
 .PHONY: help setup up down fmt lint tidy-check test test-unit vuln secrets secrets-staged check
