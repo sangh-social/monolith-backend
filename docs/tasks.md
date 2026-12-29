@@ -52,7 +52,7 @@ Starts after B9. A1 to A3 run against the backend on your machine, so they do no
 | Done | Task | Scope | Requirements | Done when |
 | --- | --- | --- | --- | --- |
 | [x] | **A0 App standards** | Agree the app's own choices before any code: structure, state, errors, storage, testing, flavors, release. Start from `docs/reference/technical-architecture.md` | none | `mobile-app/docs/app-standards.md` is agreed |
-| [ ] | **A1 App skeleton** | Flutter project, dev/staging/prod flavors, theme from the colour palette, navigation, CI | none | The app opens on a real Android phone |
+| [x] | **A1 App skeleton** | Flutter project, dev/staging/prod flavors, theme from the colour palette, navigation, CI | none | The app opens on a real Android phone |
 | [ ] | **A2 API client** | Generated Dart client, token storage, one refresh at a time, error handling, update screen | AUTH-06 | The app stays signed in after its access token expires |
 | [ ] | **A3 Email sign-in and onboarding** | Email and code screens, age, handle, name and bio, empty feed | AUTH-02 to 05 | A new user reaches the empty feed on a real phone |
 | [ ] | **A4 Google and Apple sign-in** | Both buttons, with nonce. Needs B10, and B12 for the iPhone, which can only reach the staging backend | AUTH-01, AUTH-09 | Google works on Android; Google and Apple work on an iPhone |
