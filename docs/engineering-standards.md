@@ -333,16 +333,16 @@ The mobile app is the only client, and its old versions stay installed for month
 | Breaking changes | Expand, then contract: add the new field or endpoint → ship the app → watch `X-App-Version` in logs → raise the minimum → remove the old one | No parallel API trees | Copying the API |
 | Change rules | New request fields optional; new response fields fine; removing or renaming a response field, or making a request field required, is breaking; new enum values fine (apps treat unknown as "unknown") | Not a judgement call each time | — |
 | Automatic check | `oasdiff` in api-spec CI fails on breaking changes unless part of a planned contract step | Protects old apps | Review only |
-| Spec version | Semver: minor for additions, major only when a contract step removes something | Matches the rules | — |
+| Spec version | Semver: minor for additions, major only when a contract step removes something. Before 1.0.0, a removal is a minor version | Matches the rules | — |
 | App version | The app sends `X-App-Version` and `X-Platform` on every request. This identifies the build, it is **not** API versioning. Both are logged | Minimum-version enforcement; see what's in use | — |
-| Updates | Public `GET /app-config` at app start returns `min_version` and `latest_version` per platform and feature flags: below latest → dismissible "update available"; below minimum → blocking screen. Backstop: any request from below the minimum gets 426 `app_update_required`. Minimums are settings, changeable without a deploy | Soft nudge first; flags switch off a broken feature in old apps | Hard block only |
+| Updates | Public `GET /app-config` at app start returns `min_version` and `latest_version` per platform: below latest → dismissible "update available"; below minimum → blocking screen. Backstop: any request from below the minimum gets 426 `app_update_required`, except on `/healthz` and `/app-config`. Minimums are settings, changeable without a deploy. Feature flags can be added when there is a feature to switch off | Soft nudge first; an old app must still be able to read `/app-config` | Hard block only |
 
 **Contract workflow and spec style**
 
 | Part | Choice | Why | Not chosen |
 | --- | --- | --- | --- |
 | Spec location | `api-spec` repo, tagged; the backend keeps `api/openapi.yaml` + `api/SPEC_VERSION`; `make spec V=vX.Y.Z` fetches a tag; CI checks the copy matches | No network or submodules at build; changes reviewed as diffs | Git submodule; Go module |
-| Naming | operationId `camelCase` verbs; one tag per module; `additionalProperties: false`; example on every response; Redocly lint | Readable generated code; examples double as mocks | — |
+| Naming | operationId `camelCase` verbs; one tag per module; `additionalProperties: false` on request schemas only, because responses must be able to gain fields; example on every response; Redocly lint | Readable generated code; examples double as mocks | — |
 | Dart-friendly | Every schema named (no inline objects); no `allOf`/`oneOf`/`anyOf`, flat schemas even with repetition; unions as one object with a `kind` field and nullable per-kind fields; the Dart client is generated and compiled in api-spec CI | openapi-generator's Dart output is weak at polymorphism; `kind` unions survive unknown values | Polymorphic schemas |
 
 **Shape of data**
@@ -352,7 +352,7 @@ The mobile app is the only client, and its old versions stay installed for month
 | Format | JSON, `snake_case`, UUID ids | Matches Postgres; Dart generator maps to camelCase |
 | Times | UTC with milliseconds: `2026-12-03T10:00:00.123Z` | One fixed format |
 | Empty fields | Always present, `null` when empty | Simple Dart models |
-| PATCH | Absent = unchanged; `null` = clear | Standard partial update |
+| PATCH | Absent = unchanged; `null` is rejected. An empty string clears a text; anything else that can be removed has its own `DELETE` | The generated Dart client leaves out `null` fields, so the server would never see them |
 | Wrapping | Single items named (`{group}`); lists `{items, next_cursor}`; chat sync keeps its own change-feed shape | Room to add fields alongside |
 | Enums | Lowercase `snake_case`; the app handles unknown values | New values aren't breaking |
 | Text lengths | Characters, after trim and NFC | Hindi and emoji count correctly |
@@ -365,6 +365,7 @@ The mobile app is the only client, and its old versions stay installed for month
 | `DELETE /me {confirm}`, `DELETE /groups/{id} {confirm_name}` | `POST /me/deletion {confirm}`, `POST /groups/{id}/deletion {confirm_name}` | DELETE bodies have no defined meaning and get dropped; plain DELETE stays for body-less removals |
 | `PATCH /groups/{id}` with exactly one of eight fields (422 `one_change_at_a_time`) | One endpoint per setting: `PUT /groups/{id}/name`, `/privacy`, `/chat-mode`, … each with a typed body including `version` | The spec can express it; maps one-to-one to governance actions; the 422 disappears |
 | `SignInResponse` as `allOf` | One flat object | Dart-friendly |
+| `PATCH /me` with `photo_media_id: null` | `DELETE /me/photo` | The Dart client cannot send `null` |
 
 **Pagination:** keyset; the cursor is versioned base64url JSON of the last item's sort key and id; 20 per page, max 50; bad cursor → 400 `invalid_cursor`; not signed, because visibility is filtered in SQL.
 
