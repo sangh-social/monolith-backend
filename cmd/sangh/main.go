@@ -64,7 +64,7 @@ func runAPI(ctx context.Context, out io.Writer) error {
 	log := logging.New(out, cfg.LogLevel, string(cfg.LogFormat), version)
 
 	var lc net.ListenConfig
-	ln, err := lc.Listen(ctx, "tcp", net.JoinHostPort("", strconv.Itoa(int(cfg.Port))))
+	ln, err := lc.Listen(ctx, "tcp", net.JoinHostPort(cfg.Host, strconv.Itoa(int(cfg.Port))))
 	if err != nil {
 		return err
 	}

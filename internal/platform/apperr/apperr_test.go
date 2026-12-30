@@ -33,3 +33,14 @@ func TestAsIgnoresOtherErrors(t *testing.T) {
 	_, ok = As(nil)
 	require.False(t, ok)
 }
+
+func TestNilErrorIsSafeToInspect(t *testing.T) {
+	t.Parallel()
+	var none *Error
+	var err error = none
+	_, ok := As(err)
+	require.False(t, ok)
+	require.NotErrorIs(t, err, NotFound())
+	require.NotErrorIs(t, NotFound(), err)
+	require.NotEmpty(t, err.Error())
+}

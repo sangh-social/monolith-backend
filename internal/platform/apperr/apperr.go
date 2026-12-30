@@ -44,8 +44,14 @@ type Error struct {
 	cause      error
 }
 
+// The error methods accept a nil *Error. Returned as an error it is not nil, a
+// classic Go trap that must not crash whoever inspects it.
+
 // Error returns the code, the message and the cause, for logs.
 func (e *Error) Error() string {
+	if e == nil {
+		return "nil *apperr.Error returned as an error"
+	}
 	s := e.Code + ": " + e.Message
 	if e.cause != nil {
 		s += ": " + e.cause.Error()
@@ -54,13 +60,18 @@ func (e *Error) Error() string {
 }
 
 // Unwrap returns the cause.
-func (e *Error) Unwrap() error { return e.cause }
+func (e *Error) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.cause
+}
 
 // Is matches by code, so errors.Is(err, ErrHandleTaken) also finds copies made
 // by the With methods.
 func (e *Error) Is(target error) bool {
 	t, ok := target.(*Error) //nolint:errorlint // errors.Is already walks the chain
-	return ok && t.Code == e.Code
+	return ok && e != nil && t != nil && t.Code == e.Code
 }
 
 // WithDetails returns a copy that sends details to the client.
@@ -77,11 +88,12 @@ func (e *Error) WithCause(cause error) *Error {
 	return &c
 }
 
-// As returns the Error in err's chain, if there is one.
+// As returns the Error in err's chain, if there is one. When it reports true, the
+// Error is not nil.
 func As(err error) (*Error, bool) {
 	var e *Error
 	ok := errors.As(err, &e)
-	return e, ok
+	return e, ok && e != nil
 }
 
 // Invalid is a request that is malformed or has bad values.

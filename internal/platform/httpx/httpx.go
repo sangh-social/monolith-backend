@@ -95,9 +95,15 @@ func (o observer) handle(c fiber.Ctx) error {
 	}
 	start := o.now()
 	begin(c)
-	if err := next(c); err != nil {
-		if err := o.respond(c, err); err != nil {
-			return err
+	if err := safely(c.Next); err != nil {
+		// respond is guarded too: a panic outside safely stops the whole program.
+		failed := safely(func() error { return o.respond(c, err) })
+		if failed != nil {
+			// Such as details that JSON cannot hold. Not %w for err, or its
+			// details would be sent again.
+			if err := o.respond(c, fmt.Errorf("answer with %q: %w", err.Error(), failed)); err != nil {
+				return err
+			}
 		}
 	}
 	o.logRequest(c, start)
@@ -139,14 +145,14 @@ type panicError struct {
 
 func (e *panicError) Error() string { return fmt.Sprintf("panic: %v", e.value) }
 
-// next runs the remaining handlers and turns a panic into an error.
-func next(c fiber.Ctx) (err error) {
+// safely runs f and turns a panic into an error.
+func safely(f func() error) (err error) {
 	defer func() {
 		if v := recover(); v != nil {
 			err = &panicError{value: v, stack: debug.Stack()}
 		}
 	}()
-	return c.Next()
+	return f()
 }
 
 func (o observer) logRequest(c fiber.Ctx, start time.Time) {

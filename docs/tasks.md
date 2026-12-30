@@ -53,7 +53,8 @@ What B3 left in place, and what each task must add to it:
 - **B6:** the worker reuses `httpx.New` and `httpx.Serve`, without `RequireOrigin` because it has no public address. Save `logging.RequestID(ctx)` with each outbox event, and put it back with `logging.WithRequestID` when the event runs.
 - **B7, B9:** `clientIP` in `httpx/origin.go` is private and used only for the log line. Put the address in the request context so per-IP limits can read it; never read the header anywhere else.
 - **B8:** after checking the session, call `c.SetContext(logging.WithUserID(…))`, and `user_id` appears in every log line of the request.
-- **B12:** CloudFront adds `X-Origin-Secret` to every request and forwards `CloudFront-Viewer-Address`, `X-App-Version` and `X-Platform`. The Lambda Web Adapter uses `PORT` and checks `/healthz`. The warm-up call is `GET /healthz`. Set `version` with `-ldflags "-X main.version=…"`. Requests by status class and latency are counted from `httpx`.
+- **A1 to A3:** `HOST=127.0.0.1` in `.env` keeps the API on your machine. For a real phone, use `adb reverse tcp:8080 tcp:8080` over USB, or empty `HOST` on a network you trust.
+- **B12:** leave `HOST` unset on Lambda. CloudFront adds `X-Origin-Secret` to every request and forwards `CloudFront-Viewer-Address`, `X-App-Version` and `X-Platform`. The Lambda Web Adapter uses `PORT` and checks `/healthz`. The warm-up call is `GET /healthz`. Set `version` with `-ldflags "-X main.version=…"`. Requests by status class and latency are counted from `httpx`.
 
 B12 may be split: AWS infrastructure first, then the deploy pipeline. Profile photo upload waits for the media module in Phase 3.
 

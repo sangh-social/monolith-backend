@@ -182,6 +182,37 @@ func TestErrors(t *testing.T) {
 	}
 }
 
+// Mistakes in a handler's error must still give a logged 500.
+func TestBrokenErrors(t *testing.T) {
+	t.Parallel()
+	var none *apperr.Error
+	for name, tc := range map[string]struct {
+		err    error
+		logged string
+	}{
+		"details JSON cannot hold": {
+			apperr.Conflict("seat_taken", "m").WithDetails(map[string]any{"f": func() {}}), "unsupported type",
+		},
+		"nil *apperr.Error": {none, "nil *apperr.Error"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newServer()
+			s.Get("/", func(fiber.Ctx) error { return tc.err })
+			res := s.do(t, http.MethodGet, "/", nil)
+			require.Equal(t, http.StatusInternalServerError, res.status)
+			require.Equal(t, "internal", res.error.Code)
+
+			lines := s.lines(t)
+			require.Len(t, lines, 2)
+			require.Equal(t, "ERROR", lines[0]["level"])
+			require.Equal(t, res.error.RequestID, lines[0]["request_id"])
+			require.Contains(t, lines[0]["err"], tc.logged)
+			require.InEpsilon(t, 500, lines[1]["status"], 0)
+		})
+	}
+}
+
 func TestDetailsAreSent(t *testing.T) {
 	t.Parallel()
 	s := newServer()

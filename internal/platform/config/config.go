@@ -28,7 +28,9 @@ type Config struct {
 	LogLevel  slog.Level  `env:"LOG_LEVEL" envDefault:"info"`
 	LogFormat LogFormat   `env:"LOG_FORMAT" envDefault:"json"`
 
-	// Port is the port the HTTP server listens on.
+	// Host and Port are where the HTTP server listens. An empty Host means every
+	// network interface.
+	Host string `env:"HOST"`
 	Port uint16 `env:"PORT" envDefault:"8080"`
 
 	// JWTKey signs access tokens. JWTKeyPrevious is still accepted when

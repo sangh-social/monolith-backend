@@ -57,6 +57,7 @@ func TestLoadDefaults(t *testing.T) {
 	require.False(t, c.JWTKeyPrevious.IsSet())
 	require.False(t, c.OriginSecret.IsSet())
 	require.False(t, c.OriginSecretPrevious.IsSet())
+	require.Empty(t, c.Host)
 	require.Equal(t, uint16(8080), c.Port)
 }
 
@@ -210,4 +211,5 @@ func TestEnvExample(t *testing.T) {
 	require.Equal(t, Dev, c.Env)
 	require.Equal(t, slog.LevelDebug, c.LogLevel)
 	require.Equal(t, LogText, c.LogFormat)
+	require.Equal(t, "127.0.0.1", c.Host, "local work is not open to the network")
 }
