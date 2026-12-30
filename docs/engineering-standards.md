@@ -55,7 +55,7 @@ Startup order in `config.Load`: (1) if `APP_ENV` is unset, load `.env`; still un
 
 Levels: `debug` = detail for diagnosing; `info` = one line per request plus important events (account created, proposal passed); `warn` = unexpected but handled (refresh token reused, job will retry); `error` = needs a person (a 500, a job that failed its last retry).
 
-- **One `info` line per finished request:** time, level, `msg:"request"`, `request_id`, `method`, `path`, `operation`, `status`, `ms`, `user_id`, `ip`. Health check and warm-up calls are not logged.
+- **One `info` line per finished request:** time, level, `msg:"request"`, `request_id`, `method`, `path`, `operation`, `status`, `ms`, `user_id`, `ip`, `app_version`, `platform`. `path` is the route pattern (`/invites/:code`), never the real path, because an invite path holds a live code; a request that reaches no route has `unmatched`. Successful health check and warm-up calls are not logged.
 - **Request fields are added automatically.** Middleware puts `request_id` and `user_id` in the context; a slog handler wrapper adds them to every `log.InfoContext(ctx, ...)` line. The logger is passed into modules like the config; no global. The request id is saved with each outbox event, so a background job logs the id of the request that caused it.
 - **Errors are logged once, at the edge.** Module code wraps errors with context (`fmt.Errorf("load user: %w", err)`) and returns them. Only the HTTP error handler and the worker log them, with the full chain. 4xx responses are not logged as errors; the request line shows them.
 - **Never logged:** tokens, login codes, keys, passwords, email addresses, and the text of posts, comments and messages. Users appear by id. As a safety net, the logger blanks fields whose name contains `token`, `password`, `secret`, `authorization`, `cookie`, `email`, `api_key`, `private_key` or `jwt_key`, is exactly `otp` or `body`, or ends in `code` (except `error_code`, `status_code` and `exit_code`). It cannot see inside messages, errors or whole structs. Log an error's code as `error_code`, because `code` is blanked. IP addresses are logged in the request line for abuse investigation and expire with the logs.
@@ -76,10 +76,10 @@ Two kinds of error: **expected** (the client's problem or a business rule: bad i
 
 | Kind | Status | Example codes |
 | --- | --- | --- |
-| Invalid | 400 | `invalid_input`, `invalid_code` |
+| Invalid | 400 | `invalid_input` (also for a body or headers over the size limit), `invalid_code` |
 | Unauthenticated | 401 | `unauthenticated`, `token_expired` |
 | Forbidden | 403 | `missing_permission`, `onboarding_required`, `muted` |
-| NotFound | 404 | `not_found`, also for Hidden groups the caller can't see |
+| NotFound | 404 | `not_found`, also for Hidden groups the caller can't see, unknown paths and wrong methods |
 | Conflict | 409 | `handle_taken`, `seat_taken`, `proposal_open` |
 | Unprocessable | 422 | `handover_required`, `handle_change_too_soon` |
 | RateLimited | 429 | `rate_limited`, with `Retry-After` |
@@ -369,7 +369,7 @@ The mobile app is the only client, and its old versions stay installed for month
 
 | Part | Choice |
 | --- | --- |
-| Request id | `X-Request-Id` on every response and in error bodies |
+| Request id | A UUIDv7 made by the server, as `X-Request-Id` on every response and as `request_id` in error bodies. An id sent by the client is ignored, because it could be repeated or faked |
 | Caching | `Cache-Control: no-store` on all API responses |
 | Compression | CloudFront (gzip/brotli) |
 | CORS | None |
@@ -526,7 +526,7 @@ Already covered elsewhere: tokens and sessions (9), authorization (10), validati
 
 | Part | Choice | Why | Not chosen |
 | --- | --- | --- | --- |
-| API entry | Only through CloudFront; the function URL rejects requests without the origin secret header; two values accepted during rotation | No bypassing CloudFront | CloudFront OAC with IAM auth (POST/PUT clients must send a body SHA-256 header) |
+| API entry | Only through CloudFront; the function URL rejects requests without the origin secret in `X-Origin-Secret`, except `/healthz`; `ORIGIN_SECRET_PREVIOUS` is also accepted during rotation. `CloudFront-Viewer-Address` is believed only after this check | No bypassing CloudFront | CloudFront OAC with IAM auth (POST/PUT clients must send a body SHA-256 header) |
 | Worker | No public address; invoked only by SQS and Scheduler | — | — |
 | TLS | TLS 1.2+ at CloudFront; HSTS on web pages | Standard | — |
 | App certificate pinning | None | AWS certificate rotation would lock out installed apps | Pinning |

@@ -28,13 +28,18 @@ type Config struct {
 	LogLevel  slog.Level  `env:"LOG_LEVEL" envDefault:"info"`
 	LogFormat LogFormat   `env:"LOG_FORMAT" envDefault:"json"`
 
+	// Port is the port the HTTP server listens on.
+	Port uint16 `env:"PORT" envDefault:"8080"`
+
 	// JWTKey signs access tokens. JWTKeyPrevious is still accepted when
 	// checking them, so the key can change without signing everyone out.
 	JWTKey         Key `env:"JWT_KEY,required"`
 	JWTKeyPrevious Key `env:"JWT_KEY_PREVIOUS"`
 
 	// OriginSecret is the header value CloudFront adds to every request.
-	OriginSecret Secret `env:"ORIGIN_SECRET"`
+	// OriginSecretPrevious is still accepted while it changes.
+	OriginSecret         Secret `env:"ORIGIN_SECRET"`
+	OriginSecretPrevious Secret `env:"ORIGIN_SECRET_PREVIOUS"`
 }
 
 // Environment says where the program runs. Only this package may branch on it:
@@ -156,6 +161,9 @@ func (c Config) unsafe() []error {
 		errs = append(errs, fmt.Errorf("ORIGIN_SECRET is required in %s", c.Env))
 	} else if len(c.OriginSecret.Reveal()) < minOriginSecret {
 		errs = append(errs, fmt.Errorf("ORIGIN_SECRET needs at least %d characters in %s", minOriginSecret, c.Env))
+	}
+	if c.OriginSecretPrevious.IsSet() && len(c.OriginSecretPrevious.Reveal()) < minOriginSecret {
+		errs = append(errs, fmt.Errorf("ORIGIN_SECRET_PREVIOUS needs at least %d characters in %s", minOriginSecret, c.Env))
 	}
 	if c.JWTKey.isExample() {
 		errs = append(errs, fmt.Errorf("JWT_KEY is the public example key, refused in %s", c.Env))

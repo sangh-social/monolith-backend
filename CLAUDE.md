@@ -9,6 +9,7 @@ Go backend for Sangh, a modular monolith. Work follows `docs/tasks.md`, one task
 ## Commands
 
 - `make check`: everything CI runs. It must pass before a commit.
+- `make dev`: runs the API with hot reload on `localhost:8080`; `go run ./cmd/sangh api` runs it once.
 - `make test`, `make test-unit`, `go test ./cmd/sangh -run TestRunVersion`
 - `make lint`, `make fmt`, `make up`, `make down`
 - `make keys`: prints a new `JWT_KEY` for `.env`. `make setup` creates `.env` from `.env.example`; a new setting goes in both `Config` and `.env.example`.

@@ -10,7 +10,7 @@ import (
 func TestRunVersion(t *testing.T) {
 	t.Parallel()
 	var out bytes.Buffer
-	require.NoError(t, run([]string{"version"}, &out))
+	require.NoError(t, run(t.Context(), []string{"version"}, &out))
 	require.Equal(t, "dev\n", out.String())
 }
 
@@ -24,7 +24,7 @@ func TestRunRejectsBadArguments(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			var out bytes.Buffer
-			require.ErrorIs(t, run(args, &out), errUsage)
+			require.ErrorIs(t, run(t.Context(), args, &out), errUsage)
 			require.Empty(t, out.String())
 		})
 	}

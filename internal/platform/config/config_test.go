@@ -56,6 +56,8 @@ func TestLoadDefaults(t *testing.T) {
 	require.Equal(t, strings.Repeat("a", 32), string(c.JWTKey.Reveal()))
 	require.False(t, c.JWTKeyPrevious.IsSet())
 	require.False(t, c.OriginSecret.IsSet())
+	require.False(t, c.OriginSecretPrevious.IsSet())
+	require.Equal(t, uint16(8080), c.Port)
 }
 
 func TestLoadListsEveryProblem(t *testing.T) {
@@ -184,8 +186,10 @@ func TestShortOriginSecretRefusedWhenDeployed(t *testing.T) {
 	t.Parallel()
 	_, err := load(t.Context(), map[string]string{
 		"APP_ENV": "production", "JWT_KEY": testKey("a"), "ORIGIN_SECRET": originSecret[1:],
+		"ORIGIN_SECRET_PREVIOUS": originSecret[1:],
 	}, missingFile(t), ssmReturns(nil))
-	require.EqualError(t, err, "ORIGIN_SECRET needs at least 32 characters in production")
+	require.EqualError(t, err, "ORIGIN_SECRET needs at least 32 characters in production\n"+
+		"ORIGIN_SECRET_PREVIOUS needs at least 32 characters in production")
 }
 
 func TestEnvExample(t *testing.T) {
