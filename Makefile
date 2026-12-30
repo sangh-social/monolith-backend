@@ -27,12 +27,16 @@ GITLEAKS   := docker run --rm --user $(shell id -u):$(shell id -g) -v $(CURDIR):
 
 SQLC       := $(DOCKER_RUN) sqlc/sqlc:$(SQLC_VERSION)
 
+# The API spec at a release of the api-spec repo: $(call SPEC_URL,v0.2.0).
+SPEC_URL = https://raw.githubusercontent.com/sangh-social/api-spec/$(1)/openapi.yaml
+OAPI     := go tool oapi-codegen -config internal/api/oapi-codegen.yaml
+
 # Creates the database users in a local Postgres service: $(call ROLES,postgres).
 ROLES = docker compose exec -T -e MIGRATOR_PASSWORD=sangh_migrator -e APP_PASSWORD=sangh_app $(1) \
         psql -q -U sangh -d sangh < deploy/postgres/roles.sql
 
 .DEFAULT_GOAL := help
-.PHONY: help setup keys up down dev migrate migrate-new gen gen-check worker fmt lint tidy-check test-db test test-unit \
+.PHONY: help setup keys up down dev migrate migrate-new spec spec-check gen gen-check worker fmt lint tidy-check test-db test test-unit \
         vuln secrets secrets-staged check
 
 help: ## List the commands
@@ -63,11 +67,26 @@ migrate-new: ## Create the next migration file: make migrate-new NAME=groups_cor
 	file=$$(printf 'migrations/%05d_%s.sql' $$((last + 1)) "$(NAME)"); \
 	printf -- '-- +goose Up\n\n-- +goose Down\n' > "$$file"; echo "$$file"
 
-gen: ## Generate Go code from the SQL queries
+spec: ## Copy a release of the API spec and generate its code: make spec V=v0.2.0
+	@echo "$(V)" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+$$' || { echo "usage: make spec V=v0.2.0"; exit 1; }
+	@mkdir -p api
+	curl -fsSL --retry 3 -o api/openapi.yaml.new $(call SPEC_URL,$(V))
+	@mv api/openapi.yaml.new api/openapi.yaml && echo "$(V)" > api/SPEC_VERSION
+	$(OAPI) -o internal/api/api.gen.go api/openapi.yaml
+
+spec-check: | $(CACHE) ## Check that the API spec is an unchanged copy of its release
+	@curl -fsSL --retry 3 -o $(CACHE)/spec.yaml $(call SPEC_URL,$(shell cat api/SPEC_VERSION))
+	@diff api/openapi.yaml $(CACHE)/spec.yaml || \
+	{ echo "api/openapi.yaml differs from its release: change the api-spec repo, then run make spec"; exit 1; }
+
+gen: ## Generate Go code from the SQL queries and the API spec
 	$(SQLC) generate
+	$(OAPI) -o internal/api/api.gen.go api/openapi.yaml
 
 gen-check: ## Check that the generated code is up to date
 	$(SQLC) diff
+	@new=$$(mktemp) && trap 'rm -f "$$new"' EXIT && $(OAPI) -o "$$new" api/openapi.yaml && \
+	diff -q "$$new" internal/api/api.gen.go >/dev/null || { echo "internal/api/api.gen.go is out of date: run make gen"; exit 1; }
 
 dev: | $(CACHE) ## Run the API and restart it when the code changes
 	go tool air
@@ -104,7 +123,7 @@ secrets-staged: ## Scan staged changes for secrets (used by the git hook)
 	$(GITLEAKS) git --staged --no-banner --redact
 
 check: ## Run everything CI runs, in parallel
-	@$(MAKE) --no-print-directory -j4 --output-sync=target lint tidy-check gen-check test vuln secrets
+	@$(MAKE) --no-print-directory -j4 --output-sync=target lint tidy-check spec-check gen-check test vuln secrets
 
 $(CACHE):
 	@mkdir -p $@

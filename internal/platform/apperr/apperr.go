@@ -26,6 +26,7 @@ const (
 	KindNotFound
 	KindConflict
 	KindUnprocessable
+	KindOutdated
 	KindRateLimited
 	KindUnavailable
 )
@@ -116,6 +117,12 @@ func Conflict(code, message string) *Error { return newError(KindConflict, code,
 
 // Unprocessable is a valid request that a business rule refuses.
 func Unprocessable(code, message string) *Error { return newError(KindUnprocessable, code, message) }
+
+// Outdated is an app too old to be served. It always looks the same, because the
+// app shows its update screen for it.
+func Outdated() *Error {
+	return newError(KindOutdated, "app_update_required", "Update the app to continue.")
+}
 
 // RateLimited is a caller who must wait before trying again.
 func RateLimited(retryAfter time.Duration) *Error {

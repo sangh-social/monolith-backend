@@ -13,6 +13,8 @@ import (
 	"github.com/gofiber/fiber/v3"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sangh-social/monolith-backend/internal/api/apitest"
+	"github.com/sangh-social/monolith-backend/internal/platform/appversion"
 	"github.com/sangh-social/monolith-backend/internal/platform/config"
 	"github.com/sangh-social/monolith-backend/internal/platform/db"
 	"github.com/sangh-social/monolith-backend/internal/platform/logging"
@@ -26,15 +28,29 @@ var (
 	internalSecret = strings.Repeat("i", 32)
 )
 
-type server struct {
+type testServer struct {
 	api  *fiber.App
 	logs *bytes.Buffer
 }
 
-func newServer(database *db.DB, internal string) server {
+func newServer(t *testing.T, database *db.DB, internal string) testServer {
+	t.Helper()
 	logs := &bytes.Buffer{}
-	cfg := config.Config{OriginSecret: config.NewSecret(originSecret), InternalSecret: config.NewSecret(internal)}
-	return server{API(cfg, logging.New(logs, slog.LevelDebug, "json", version), version, database), logs}
+	cfg := config.Config{
+		OriginSecret: config.NewSecret(originSecret), InternalSecret: config.NewSecret(internal),
+		AndroidMinVersion: appVersion(t, "1.2.0"), AndroidLatestVersion: appVersion(t, "1.4.0"),
+		IOSMinVersion: appVersion(t, "1.3.0"), IOSLatestVersion: appVersion(t, "1.4.1"),
+	}
+	app, err := API(cfg, logging.New(logs, slog.LevelDebug, "json", version), version, database)
+	require.NoError(t, err)
+	return testServer{app, logs}
+}
+
+func appVersion(t *testing.T, s string) appversion.Version {
+	t.Helper()
+	v, err := appversion.Parse(s)
+	require.NoError(t, err)
+	return v
 }
 
 type answer struct {
@@ -43,18 +59,31 @@ type answer struct {
 	body   map[string]any
 }
 
-func (s server) get(t *testing.T, path string, headers map[string]string) answer {
+func (s testServer) get(t *testing.T, path string, headers map[string]string) answer {
 	t.Helper()
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, http.NoBody)
+	return s.do(t, http.MethodGet, path, "", headers)
+}
+
+// do sends a request and checks the answer against the API spec. The internal
+// routes are not in it.
+func (s testServer) do(t *testing.T, method, path, body string, headers map[string]string) answer {
+	t.Helper()
+	req := httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader(body))
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
 	res, err := s.api.Test(req, fiber.TestConfig{Timeout: 10 * time.Second})
 	require.NoError(t, err)
 	defer func() { require.NoError(t, res.Body.Close()) }()
-	var body map[string]any
-	require.NoError(t, json.NewDecoder(res.Body).Decode(&body))
-	return answer{res.StatusCode, res.Header, body}
+	if !strings.HasPrefix(path, "/internal/") {
+		apitest.Require(t, req, res)
+	}
+	var got map[string]any
+	require.NoError(t, json.NewDecoder(res.Body).Decode(&got))
+	return answer{res.StatusCode, res.Header, got}
 }
 
 func (a answer) error(t *testing.T) map[string]any {
@@ -72,7 +101,7 @@ func unreachable(t *testing.T) *db.DB {
 
 func TestHealth(t *testing.T) {
 	t.Parallel()
-	s := newServer(unreachable(t), internalSecret)
+	s := newServer(t, unreachable(t), internalSecret)
 
 	res := s.get(t, "/healthz", nil)
 	require.Equal(t, http.StatusOK, res.status, "it does not need the database")
@@ -84,10 +113,67 @@ func TestHealth(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, res.status, "everything else needs the origin secret")
 }
 
+// throughCloudFront returns the headers of a request that CloudFront passed on.
+func throughCloudFront(platform, version string) map[string]string {
+	return map[string]string{"X-Origin-Secret": originSecret, "X-Platform": platform, "X-App-Version": version}
+}
+
+func TestAppConfig(t *testing.T) {
+	t.Parallel()
+	s := newServer(t, unreachable(t), internalSecret)
+	res := s.get(t, "/app-config", throughCloudFront("android", "0.0.1"))
+	require.Equal(t, http.StatusOK, res.status, "an app that is too old can read it")
+	require.Equal(t, map[string]any{
+		"android": map[string]any{"min_version": "1.2.0", "latest_version": "1.4.0"},
+		"ios":     map[string]any{"min_version": "1.3.0", "latest_version": "1.4.1"},
+	}, res.body)
+	require.Contains(t, s.logs.String(), `"operation":"getAppConfig"`)
+}
+
+func TestOldAppMustUpdate(t *testing.T) {
+	t.Parallel()
+	s := newServer(t, unreachable(t), internalSecret)
+	res := s.get(t, "/me", throughCloudFront("ios", "1.2.9"))
+	require.Equal(t, http.StatusUpgradeRequired, res.status)
+	require.Equal(t, "app_update_required", res.error(t)["code"])
+}
+
+func TestBadRequestListsEveryField(t *testing.T) {
+	t.Parallel()
+	s := newServer(t, unreachable(t), internalSecret)
+	const body = `{"email":"nobody","code":"12","extra":1}`
+	res := s.do(t, http.MethodPost, "/auth/email/verify", body, throughCloudFront("", ""))
+	require.Equal(t, http.StatusBadRequest, res.status)
+	require.Equal(t, "invalid_input", res.error(t)["code"])
+	require.Equal(t, map[string]any{"fields": []any{
+		map[string]any{"field": "code", "reason": "has the wrong format"},
+		map[string]any{"field": "email", "reason": "must be an email address"},
+		map[string]any{"field": "extra", "reason": "is not a known field"},
+	}}, res.error(t)["details"])
+	require.Contains(t, s.logs.String(), `"operation":"verifyEmailSignIn"`)
+
+	res = s.do(t, http.MethodPost, "/auth/email/verify", body, nil)
+	require.Equal(t, http.StatusForbidden, res.status, "the origin is checked first")
+}
+
+func TestNotBuiltYet(t *testing.T) {
+	t.Parallel()
+	s := newServer(t, unreachable(t), internalSecret)
+	for _, req := range [][3]string{
+		{http.MethodGet, "/me", ""},
+		{http.MethodPatch, "/me", `{"name":"Asha"}`},
+		{http.MethodPut, "/me/devices/0192f3a1-7c4e-7b21-9d53-2f6a8c1e4b70", `{"fcm_token":"t","platform":"ios"}`},
+	} {
+		res := s.do(t, req[0], req[1], req[2], throughCloudFront("", ""))
+		require.Equal(t, http.StatusNotFound, res.status)
+		require.Equal(t, "not_found", res.error(t)["code"])
+	}
+}
+
 func TestDeepHealth(t *testing.T) {
 	t.Parallel()
 	addresses := testdb.Create(t)
-	s := newServer(testdb.Open(t, addresses.App), internalSecret)
+	s := newServer(t, testdb.Open(t, addresses.App), internalSecret)
 	build, err := db.BuildVersion()
 	require.NoError(t, err)
 
@@ -120,7 +206,7 @@ func TestDeepHealthIsHidden(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			res := newServer(unreachable(t), tc.secret).get(t, deepHealthPath, tc.headers)
+			res := newServer(t, unreachable(t), tc.secret).get(t, deepHealthPath, tc.headers)
 			require.Equal(t, http.StatusNotFound, res.status)
 			require.Equal(t, "not_found", res.error(t)["code"])
 		})
@@ -129,7 +215,7 @@ func TestDeepHealthIsHidden(t *testing.T) {
 
 func TestUnreachableDatabase(t *testing.T) {
 	t.Parallel()
-	s := newServer(unreachable(t), internalSecret)
+	s := newServer(t, unreachable(t), internalSecret)
 	res := s.get(t, deepHealthPath, map[string]string{"X-Internal-Secret": internalSecret})
 	require.Equal(t, http.StatusServiceUnavailable, res.status)
 	require.Equal(t, "service_unavailable", res.error(t)["code"])

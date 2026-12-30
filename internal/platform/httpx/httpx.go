@@ -1,5 +1,6 @@
 // Package httpx is the HTTP side shared by every module: the Fiber app, request
-// ids, request logs, the CloudFront check and the error response.
+// ids, request logs, the CloudFront, app version and API spec checks, and the error
+// response.
 package httpx
 
 import (
@@ -167,7 +168,10 @@ func (o observer) logRequest(c fiber.Ctx, start time.Time) {
 	}
 	// The route pattern, not the real path: /invites/{code} holds a live code.
 	path := "unmatched"
-	if c.Matched() {
+	op, known := c.Locals(matched{}).(operation)
+	if known {
+		path = op.path // also when validation refused it, before the route ran
+	} else if c.Matched() {
 		path = c.FullPath()
 	}
 	attrs := []any{
@@ -176,6 +180,9 @@ func (o observer) logRequest(c fiber.Ctx, start time.Time) {
 		"status", status,
 		"ms", o.now().Sub(start).Milliseconds(),
 		"ip", clientIP(c),
+	}
+	if known {
+		attrs = append(attrs, "operation", op.id)
 	}
 	if v := c.Get(headerAppVersion); v != "" {
 		attrs = append(attrs, "app_version", shorten(v))

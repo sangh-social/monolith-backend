@@ -256,7 +256,7 @@ func workerHealth(t *testing.T, app *fiber.App) int {
 
 func TestAPIDoesNotServeEvents(t *testing.T) {
 	t.Parallel()
-	s := newServer(unreachable(t), internalSecret)
+	s := newServer(t, unreachable(t), internalSecret)
 	for name, headers := range map[string]map[string]string{
 		"direct":             {"X-Internal-Secret": internalSecret},
 		"through CloudFront": {"X-Origin-Secret": originSecret},

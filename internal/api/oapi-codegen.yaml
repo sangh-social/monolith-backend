@@ -1,0 +1,7 @@
+# Generates the server interface and types from api/openapi.yaml: run `make gen`.
+package: api
+generate:
+  models: true
+  fiber-v3-server: true
+  strict-server: true
+  embedded-spec: true

@@ -69,6 +69,27 @@ func TestLoadDefaults(t *testing.T) {
 	require.Empty(t, c.Host)
 	require.Empty(t, c.QueueURL, "handlers run in-process")
 	require.Equal(t, uint16(8080), c.Port)
+	require.Equal(t, "0.0.0", c.AndroidMinVersion.String())
+	require.Equal(t, "0.0.0", c.IOSLatestVersion.String())
+}
+
+func TestLoadAppVersions(t *testing.T) {
+	t.Parallel()
+	vars := map[string]string{
+		"APP_ENV": "dev", "JWT_KEY": testKey("a"), "DATABASE_URL": localDB,
+		"ANDROID_MIN_VERSION": "1.9.0", "ANDROID_LATEST_VERSION": "1.10.0",
+		"IOS_MIN_VERSION": "1.4.0", "IOS_LATEST_VERSION": "1.4.0",
+	}
+	c, err := load(t.Context(), vars, missingFile(t), noSSM(t))
+	require.NoError(t, err)
+	require.Equal(t, "1.9.0", c.AndroidMinVersion.String())
+	require.Equal(t, "1.10.0", c.AndroidLatestVersion.String())
+
+	vars["ANDROID_LATEST_VERSION"] = "latest"
+	vars["IOS_MIN_VERSION"] = "1.4.1"
+	_, err = load(t.Context(), vars, missingFile(t), noSSM(t))
+	require.ErrorContains(t, err, `ANDROID_LATEST_VERSION: "latest" is not a version such as 1.4.0`)
+	require.ErrorContains(t, err, "IOS_MIN_VERSION is above IOS_LATEST_VERSION")
 }
 
 func TestLoadListsEveryProblem(t *testing.T) {
