@@ -150,6 +150,7 @@ func TestErrors(t *testing.T) {
 		"not found":       {apperr.NotFound(), 404, "not_found", ""},
 		"conflict":        {apperr.Conflict("handle_taken", "m"), 409, "handle_taken", ""},
 		"unprocessable":   {apperr.Unprocessable("handover_required", "m"), 422, "handover_required", ""},
+		"outdated":        {apperr.Outdated(), 426, "app_update_required", ""},
 		"rate limited":    {apperr.RateLimited(1500 * time.Millisecond), 429, "rate_limited", "2"},
 		"unavailable":     {apperr.Unavailable("service_unavailable", "m"), 503, "service_unavailable", "5"},
 		"wrapped":         {fmt.Errorf("save: %w", apperr.Conflict("handle_taken", "m")), 409, "handle_taken", ""},

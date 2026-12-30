@@ -3,11 +3,13 @@
 package app
 
 import (
+	"fmt"
 	"log/slog"
 	"time"
 
 	"github.com/gofiber/fiber/v3"
 
+	"github.com/sangh-social/monolith-backend/internal/api"
 	"github.com/sangh-social/monolith-backend/internal/platform/apperr"
 	"github.com/sangh-social/monolith-backend/internal/platform/clock"
 	"github.com/sangh-social/monolith-backend/internal/platform/config"
@@ -18,35 +20,40 @@ import (
 // requestTimeout leaves time to answer before Lambda ends the request at 10 s.
 const requestTimeout = 8 * time.Second
 
-type health struct {
-	Status  string `json:"status"`
-	Version string `json:"version"`
-}
-
 // deepHealthPath checks the database too. Only our own tools can reach it.
 const deepHealthPath = "/internal/health/deep"
 
 type deepHealth struct {
-	health
+	api.Health
 	Migration int64 `json:"migration"`
 }
 
 // API returns the public API. Routes added after RequireOrigin answer only to
 // CloudFront.
-func API(cfg config.Config, log *slog.Logger, version string, database *db.DB) *fiber.App {
-	api := httpx.New(log, clock.System, requestTimeout)
+func API(cfg config.Config, log *slog.Logger, version string, database *db.DB) (*fiber.App, error) {
+	spec, err := api.GetSpec()
+	if err != nil {
+		return nil, fmt.Errorf("load the API spec: %w", err)
+	}
+	validate, err := httpx.Validate(spec)
+	if err != nil {
+		return nil, err
+	}
+	handlers := api.NewStrictHandler(&server{cfg: cfg, version: version}, nil)
+	router := httpx.New(log, clock.System, requestTimeout)
 
 	// Before the origin check, because uptime and warm-up calls skip CloudFront.
 	// It checks nothing, so it never wakes the database.
-	api.Get(httpx.HealthPath, func(c fiber.Ctx) error {
-		return c.JSON(health{Status: "ok", Version: version})
-	})
+	router.Get(httpx.HealthPath, handlers.GetHealth)
 
 	// Also before it: the smoke test skips CloudFront and has its own secret.
-	api.Get(deepHealthPath, httpx.RequireInternal(cfg.InternalSecret.Reveal()), checkDeep(database, version))
+	router.Get(deepHealthPath, httpx.RequireInternal(cfg.InternalSecret.Reveal()), checkDeep(database, version))
 
-	api.Use(httpx.RequireOrigin(cfg.OriginSecret.Reveal(), cfg.OriginSecretPrevious.Reveal()))
-	return api
+	router.Use(httpx.RequireOrigin(cfg.OriginSecret.Reveal(), cfg.OriginSecretPrevious.Reveal()))
+	router.Use(httpx.RequireVersion(cfg.AndroidMinVersion, cfg.IOSMinVersion))
+	router.Use(validate)
+	api.RegisterHandlers(router, handlers)
+	return router, nil
 }
 
 // checkDeep fails unless the database answers and its newest migration is the one
@@ -66,6 +73,6 @@ func checkDeep(database *db.DB, version string) fiber.Handler {
 			return apperr.Unavailable("migration_mismatch", "The database and the build have different migrations.").
 				WithDetails(map[string]any{"database": got, "build": want})
 		}
-		return c.JSON(deepHealth{health{Status: "ok", Version: version}, got})
+		return c.JSON(deepHealth{api.Health{Status: "ok", Version: version}, got})
 	}
 }

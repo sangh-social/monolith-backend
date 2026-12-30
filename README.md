@@ -19,6 +19,8 @@ Check that it answers with `curl -i localhost:8080/healthz`.
 
 Settings are read from `.env`, which `make setup` copies from [.env.example](.env.example). `make keys` prints a new signing key.
 
+The API is described in [api/openapi.yaml](api/openapi.yaml), a copy of a release of [api-spec](https://github.com/sangh-social/api-spec). To change it, release a new version there, then run `make spec V=<version>` here.
+
 Run `make` to list every command.
 
 ## Read more

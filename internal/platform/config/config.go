@@ -18,6 +18,8 @@ import (
 
 	"github.com/caarlos0/env/v11"
 	"github.com/joho/godotenv"
+
+	"github.com/sangh-social/monolith-backend/internal/platform/appversion"
 )
 
 // minSecret is the shortest header secret staging and production accept.
@@ -54,6 +56,13 @@ type Config struct {
 	// QueueURL is the SQS queue that starts the worker. Unset runs event handlers
 	// in this process, right after the commit.
 	QueueURL string `env:"QUEUE_URL"`
+
+	// Apps below the minimum must update before they are served. Apps below the
+	// latest offer an update.
+	AndroidMinVersion    appversion.Version `env:"ANDROID_MIN_VERSION" envDefault:"0.0.0"`
+	AndroidLatestVersion appversion.Version `env:"ANDROID_LATEST_VERSION" envDefault:"0.0.0"`
+	IOSMinVersion        appversion.Version `env:"IOS_MIN_VERSION" envDefault:"0.0.0"`
+	IOSLatestVersion     appversion.Version `env:"IOS_LATEST_VERSION" envDefault:"0.0.0"`
 }
 
 // Migrate holds the settings of `sangh migrate`. They are separate so that the
@@ -160,6 +169,7 @@ func load(ctx context.Context, vars map[string]string, dotenv string, fetch fetc
 
 	c, errs := parse[Config](vars)
 	errs = append(errs, checkDatabaseURL("DATABASE_URL", c.DatabaseURL, c.Env)...)
+	errs = append(errs, c.checkVersions()...)
 	errs = append(errs, c.unsafe()...)
 	if err := errors.Join(errs...); err != nil {
 		return Config{}, err
@@ -228,6 +238,19 @@ func checkDatabaseURL(name string, address Secret, e Environment) []error {
 		return []error{fmt.Errorf("%s needs sslmode=verify-full in %s", name, e)}
 	}
 	return nil
+}
+
+// checkVersions refuses a minimum above the latest version: every app would be
+// told to update to a version that does not exist.
+func (c Config) checkVersions() []error {
+	var errs []error
+	if c.AndroidLatestVersion.Less(c.AndroidMinVersion) {
+		errs = append(errs, errors.New("ANDROID_MIN_VERSION is above ANDROID_LATEST_VERSION"))
+	}
+	if c.IOSLatestVersion.Less(c.IOSMinVersion) {
+		errs = append(errs, errors.New("IOS_MIN_VERSION is above IOS_LATEST_VERSION"))
+	}
+	return errs
 }
 
 // unsafe lists settings that staging and production refuse.

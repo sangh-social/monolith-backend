@@ -13,6 +13,7 @@ import (
 	"github.com/gofiber/fiber/v3"
 	"github.com/google/uuid"
 
+	"github.com/sangh-social/monolith-backend/internal/api"
 	"github.com/sangh-social/monolith-backend/internal/platform/clock"
 	"github.com/sangh-social/monolith-backend/internal/platform/config"
 	"github.com/sangh-social/monolith-backend/internal/platform/db"
@@ -120,7 +121,7 @@ func newWorker(jobs *outbox.Outbox, delay delayer, sweep []sweepStep, log *slog.
 	w := worker{jobs: jobs, delay: delay, sweep: sweep, log: log}
 	server := httpx.New(log, clock.System, workerTimeout)
 	server.Get(httpx.HealthPath, func(c fiber.Ctx) error {
-		return c.JSON(health{Status: "ok", Version: version})
+		return c.JSON(api.Health{Status: "ok", Version: version})
 	})
 	server.Post(eventsPath, w.handle)
 	return server

@@ -54,7 +54,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	switch args[0] {
 	case "api":
 		return serve(ctx, out, func(_ context.Context, cfg config.Config, log *slog.Logger, version string, database *db.DB) (*fiber.App, error) {
-			return app.API(cfg, log, version, database), nil //nolint:contextcheck // each request brings its own
+			return app.API(cfg, log, version, database) //nolint:contextcheck // each request brings its own
 		})
 	case "worker":
 		return serve(ctx, out, app.Worker)

@@ -102,6 +102,8 @@ func status(kind apperr.Kind) int {
 		return http.StatusConflict
 	case apperr.KindUnprocessable:
 		return http.StatusUnprocessableEntity
+	case apperr.KindOutdated:
+		return http.StatusUpgradeRequired
 	case apperr.KindRateLimited:
 		return http.StatusTooManyRequests
 	case apperr.KindUnavailable:
