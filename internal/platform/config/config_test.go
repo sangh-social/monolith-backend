@@ -19,7 +19,12 @@ import (
 
 const examplePath = "../../../.env.example"
 
-var originSecret = strings.Repeat("s", minOriginSecret)
+const (
+	localDB  = "postgres://app:hunter2@localhost/sangh"                          //nolint:gosec // fake
+	remoteDB = "postgres://app:hunter2@db.example.com/sangh?sslmode=verify-full" //nolint:gosec // fake
+)
+
+var headerSecret = strings.Repeat("s", minSecret)
 
 func testKey(fill string) string {
 	return base64.StdEncoding.EncodeToString([]byte(strings.Repeat(fill, 32)))
@@ -48,7 +53,7 @@ func missingFile(t *testing.T) string { return filepath.Join(t.TempDir(), ".env"
 
 func TestLoadDefaults(t *testing.T) {
 	t.Parallel()
-	c, err := load(t.Context(), map[string]string{"APP_ENV": "dev", "JWT_KEY": testKey("a")}, missingFile(t), noSSM(t))
+	c, err := load(t.Context(), map[string]string{"APP_ENV": "dev", "JWT_KEY": testKey("a"), "DATABASE_URL": localDB}, missingFile(t), noSSM(t))
 	require.NoError(t, err)
 	require.Equal(t, Dev, c.Env)
 	require.Equal(t, slog.LevelInfo, c.LogLevel)
@@ -57,6 +62,8 @@ func TestLoadDefaults(t *testing.T) {
 	require.False(t, c.JWTKeyPrevious.IsSet())
 	require.False(t, c.OriginSecret.IsSet())
 	require.False(t, c.OriginSecretPrevious.IsSet())
+	require.False(t, c.InternalSecret.IsSet())
+	require.Equal(t, localDB, c.DatabaseURL.Reveal())
 	require.Empty(t, c.Host)
 	require.Equal(t, uint16(8080), c.Port)
 }
@@ -70,13 +77,14 @@ func TestLoadListsEveryProblem(t *testing.T) {
 		"LOG_FORMAT":       "xml",
 		"JWT_KEY":          "hunter2-not-base64!",
 		"JWT_KEY_PREVIOUS": short,
+		"DATABASE_URL":     localDB,
 	}, missingFile(t), ssmReturns(nil))
 	require.Error(t, err)
 	t.Logf("printed as:\n%v", err)
 
 	lines := strings.Split(err.Error(), "\n")
-	require.Len(t, lines, 5)
-	for i, prefix := range []string{"LOG_LEVEL: ", "LOG_FORMAT: ", "JWT_KEY: ", "JWT_KEY_PREVIOUS: ", "ORIGIN_SECRET "} {
+	require.Len(t, lines, 7)
+	for i, prefix := range []string{"LOG_LEVEL: ", "LOG_FORMAT: ", "JWT_KEY: ", "JWT_KEY_PREVIOUS: ", "DATABASE_URL ", "ORIGIN_SECRET ", "INTERNAL_SECRET "} {
 		require.True(t, strings.HasPrefix(lines[i], prefix), lines[i])
 	}
 	require.NotContains(t, err.Error(), "hunter2")
@@ -94,20 +102,20 @@ func TestLoadMissingSettings(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			_, err := load(t.Context(), vars, missingFile(t), noSSM(t))
-			require.EqualError(t, err, "APP_ENV is not set (for local work, copy .env.example to .env)\nJWT_KEY is not set")
+			require.EqualError(t, err, "APP_ENV is not set (for local work, copy .env.example to .env)\nJWT_KEY is not set\nDATABASE_URL is not set")
 		})
 	}
 }
 
 func TestLoadRejectsUnknownEnvironment(t *testing.T) {
 	t.Parallel()
-	_, err := load(t.Context(), map[string]string{"APP_ENV": "prod", "JWT_KEY": testKey("a")}, missingFile(t), noSSM(t))
+	_, err := load(t.Context(), map[string]string{"APP_ENV": "prod", "JWT_KEY": testKey("a"), "DATABASE_URL": localDB}, missingFile(t), noSSM(t))
 	require.EqualError(t, err, `APP_ENV: "prod" is not dev, staging or production`)
 }
 
 func TestLoadDotenv(t *testing.T) {
 	t.Parallel()
-	path := writeDotenv(t, "APP_ENV=dev\nLOG_LEVEL=debug\nLOG_FORMAT=text\nJWT_KEY="+testKey("a")+"\n")
+	path := writeDotenv(t, "APP_ENV=dev\nLOG_LEVEL=debug\nLOG_FORMAT=text\nJWT_KEY="+testKey("a")+"\nDATABASE_URL="+localDB+"\n")
 
 	t.Run("read when APP_ENV is unset, without overriding", func(t *testing.T) {
 		t.Parallel()
@@ -121,7 +129,7 @@ func TestLoadDotenv(t *testing.T) {
 	t.Run("ignored when APP_ENV is set", func(t *testing.T) {
 		t.Parallel()
 		_, err := load(t.Context(), map[string]string{"APP_ENV": "dev"}, path, noSSM(t))
-		require.EqualError(t, err, "JWT_KEY is not set")
+		require.EqualError(t, err, "JWT_KEY is not set\nDATABASE_URL is not set")
 	})
 	t.Run("a broken file does not leak its content", func(t *testing.T) {
 		t.Parallel()
@@ -146,13 +154,13 @@ func TestLoadSecretsFromSSM(t *testing.T) {
 			var asked Environment
 			c, err := load(t.Context(), vars, missingFile(t), func(_ context.Context, e Environment) (map[string]string, error) {
 				asked = e
-				return map[string]string{"APP_ENV": "dev", "JWT_KEY": testKey("b"), "ORIGIN_SECRET": originSecret + "\n"}, nil
+				return map[string]string{"APP_ENV": "dev", "JWT_KEY": testKey("b"), "ORIGIN_SECRET": headerSecret + "\n", "INTERNAL_SECRET": headerSecret, "DATABASE_URL": remoteDB}, nil
 			})
 			require.NoError(t, err)
 			require.Equal(t, e, asked)
 			require.Equal(t, e, c.Env, "SSM cannot change the environment")
 			require.Equal(t, strings.Repeat("b", 32), string(c.JWTKey.Reveal()), "SSM wins")
-			require.Equal(t, originSecret, c.OriginSecret.Reveal(), "the newline is dropped")
+			require.Equal(t, headerSecret, c.OriginSecret.Reveal(), "the newline is dropped")
 			require.Equal(t, slog.LevelDebug, c.LogLevel)
 		})
 	}
@@ -183,14 +191,15 @@ func TestUnsafeValuesRefusedWhenDeployed(t *testing.T) {
 	}
 }
 
-func TestShortOriginSecretRefusedWhenDeployed(t *testing.T) {
+func TestShortSecretsRefusedWhenDeployed(t *testing.T) {
 	t.Parallel()
 	_, err := load(t.Context(), map[string]string{
-		"APP_ENV": "production", "JWT_KEY": testKey("a"), "ORIGIN_SECRET": originSecret[1:],
-		"ORIGIN_SECRET_PREVIOUS": originSecret[1:],
+		"APP_ENV": "production", "JWT_KEY": testKey("a"), "ORIGIN_SECRET": headerSecret[1:],
+		"ORIGIN_SECRET_PREVIOUS": headerSecret[1:], "INTERNAL_SECRET": headerSecret[1:], "DATABASE_URL": remoteDB,
 	}, missingFile(t), ssmReturns(nil))
 	require.EqualError(t, err, "ORIGIN_SECRET needs at least 32 characters in production\n"+
-		"ORIGIN_SECRET_PREVIOUS needs at least 32 characters in production")
+		"ORIGIN_SECRET_PREVIOUS needs at least 32 characters in production\n"+
+		"INTERNAL_SECRET needs at least 32 characters in production")
 }
 
 func TestEnvExample(t *testing.T) {
@@ -201,10 +210,16 @@ func TestEnvExample(t *testing.T) {
 	var settings []string
 	for f := range reflect.TypeFor[Config]().Fields() {
 		require.NotEmpty(t, f.Tag.Get("env"), "%s has no env tag", f.Name)
-		settings = append(settings, variable(f.Name))
+		settings = append(settings, variable[Config](f.Name))
+	}
+	for f := range reflect.TypeFor[Migrate]().Fields() {
+		// The rest are also in Config.
+		if name := variable[Migrate](f.Name); !slices.Contains(settings, name) {
+			settings = append(settings, name)
+		}
 	}
 	require.ElementsMatch(t, settings, slices.Collect(maps.Keys(example)),
-		".env.example must list exactly the settings in Config")
+		".env.example must list exactly the settings in Config and Migrate")
 
 	c, err := load(t.Context(), nil, examplePath, noSSM(t))
 	require.NoError(t, err)
@@ -212,4 +227,34 @@ func TestEnvExample(t *testing.T) {
 	require.Equal(t, slog.LevelDebug, c.LogLevel)
 	require.Equal(t, LogText, c.LogFormat)
 	require.Equal(t, "127.0.0.1", c.Host, "local work is not open to the network")
+
+	m, err := loadMigrate(nil, examplePath)
+	require.NoError(t, err)
+	require.True(t, m.AllowsDown())
+	require.NotEqual(t, c.DatabaseURL.Reveal(), m.DatabaseURL.Reveal())
+}
+
+func TestDatabaseURL(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct{ env, address, want string }{
+		"dev needs no TLS":       {"dev", localDB, ""},
+		"not an address":         {"dev", "hunter2", "MIGRATOR_DATABASE_URL is not a postgres:// address"},
+		"broken address":         {"dev", "postgres://a:hunter2@h:port/x", "MIGRATOR_DATABASE_URL is not a postgres:// address"},
+		"another database":       {"dev", "mysql://a:hunter2@h/x", "MIGRATOR_DATABASE_URL is not a postgres:// address"},
+		"verified":               {"production", remoteDB, ""},
+		"no sslmode":             {"staging", localDB, "MIGRATOR_DATABASE_URL needs sslmode=verify-full in staging"},
+		"unverified certificate": {"production", localDB + "?sslmode=require", "MIGRATOR_DATABASE_URL needs sslmode=verify-full in production"},
+		"two values":             {"production", remoteDB + "&sslmode=disable", "MIGRATOR_DATABASE_URL needs sslmode=verify-full in production"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m, err := loadMigrate(map[string]string{"APP_ENV": tc.env, "MIGRATOR_DATABASE_URL": tc.address}, missingFile(t))
+			if tc.want != "" {
+				require.EqualError(t, err, tc.want)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.env == "dev", m.AllowsDown())
+		})
+	}
 }

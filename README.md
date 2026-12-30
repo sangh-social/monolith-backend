@@ -9,6 +9,7 @@ You need Go, Docker and Make. Go downloads the exact version the project uses.
 ```sh
 make setup   # git hooks, modules and .env, once
 make up      # start Postgres on localhost:5432
+make migrate # create the tables; run it again after pulling new migrations
 make dev     # run the API on localhost:8080, restarted on every change
 make check   # everything CI runs
 ```

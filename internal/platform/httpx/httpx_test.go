@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sangh-social/monolith-backend/internal/platform/apperr"
+	"github.com/sangh-social/monolith-backend/internal/platform/clock"
 	"github.com/sangh-social/monolith-backend/internal/platform/logging"
 )
 
@@ -35,7 +36,7 @@ func newServer() server {
 	at := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
 	// Each look at the clock is 5 ms after the last.
 	now := func() time.Time { at = at.Add(5 * time.Millisecond); return at }
-	return server{New(logging.New(logs, slog.LevelDebug, "json", "abc123"), now), logs}
+	return server{New(logging.New(logs, slog.LevelDebug, "json", "abc123"), now, time.Minute), logs}
 }
 
 type response struct {
@@ -370,4 +371,18 @@ func TestShutdownLetsRunningRequestsFinish(t *testing.T) {
 	require.NoError(t, r.err)
 	require.Equal(t, "finished", r.body)
 	require.NoError(t, wait(t, done))
+}
+
+func TestRequestDeadline(t *testing.T) {
+	t.Parallel()
+	logs := &bytes.Buffer{}
+	s := server{New(logging.New(logs, slog.LevelDebug, "json", "abc123"), clock.System, 20*time.Millisecond), logs}
+	s.Get("/slow", func(c fiber.Ctx) error {
+		<-c.Context().Done()
+		return fmt.Errorf("load: %w", c.Context().Err())
+	})
+	res := s.do(t, http.MethodGet, "/slow", nil)
+	require.Equal(t, http.StatusServiceUnavailable, res.status)
+	require.Equal(t, "service_unavailable", res.error.Code)
+	require.Contains(t, logs.String(), "request failed")
 }

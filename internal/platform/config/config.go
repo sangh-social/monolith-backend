@@ -10,16 +10,18 @@ import (
 	"io/fs"
 	"log/slog"
 	"maps"
+	"net/url"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/caarlos0/env/v11"
 	"github.com/joho/godotenv"
 )
 
-// minOriginSecret is the shortest origin secret staging and production accept.
-const minOriginSecret = 32
+// minSecret is the shortest header secret staging and production accept.
+const minSecret = 32
 
 // Config holds every setting the program reads. A new setting needs a line in
 // .env.example; a test checks this.
@@ -42,7 +44,26 @@ type Config struct {
 	// OriginSecretPrevious is still accepted while it changes.
 	OriginSecret         Secret `env:"ORIGIN_SECRET"`
 	OriginSecretPrevious Secret `env:"ORIGIN_SECRET_PREVIOUS"`
+
+	// DatabaseURL signs in as sangh_app, which cannot change the schema.
+	DatabaseURL Secret `env:"DATABASE_URL,required"`
+
+	// InternalSecret opens the internal routes. Unset keeps them closed.
+	InternalSecret Secret `env:"INTERNAL_SECRET"`
 }
+
+// Migrate holds the settings of `sangh migrate`. They are separate so that the
+// API never holds the login that can change the schema.
+type Migrate struct {
+	Env         Environment `env:"APP_ENV,required"`
+	LogLevel    slog.Level  `env:"LOG_LEVEL" envDefault:"info"`
+	LogFormat   LogFormat   `env:"LOG_FORMAT" envDefault:"json"`
+	DatabaseURL Secret      `env:"MIGRATOR_DATABASE_URL,required"`
+}
+
+// AllowsDown reports whether migrations may be undone. On live data that can
+// lose it, so staging and production fix mistakes with a new migration.
+func (m Migrate) AllowsDown() bool { return !m.Env.deployed() }
 
 // Environment says where the program runs. Only this package may branch on it:
 // every other difference between environments is a setting of its own.
@@ -93,24 +114,34 @@ func Load(ctx context.Context) (Config, error) {
 	return load(ctx, env.ToMap(os.Environ()), ".env", fetchSSM)
 }
 
+// LoadMigrate reads and checks the settings of `sangh migrate`. It never reads
+// SSM: whoever runs it passes the login, and needs none of the app's secrets.
+func LoadMigrate() (Migrate, error) {
+	return loadMigrate(env.ToMap(os.Environ()), ".env")
+}
+
+func loadMigrate(vars map[string]string, dotenv string) (Migrate, error) {
+	vars, err := withDotenv(vars, dotenv)
+	if err != nil {
+		return Migrate{}, err
+	}
+	m, errs := parse[Migrate](vars)
+	errs = append(errs, checkDatabaseURL("MIGRATOR_DATABASE_URL", m.DatabaseURL, m.Env)...)
+	if err := errors.Join(errs...); err != nil {
+		return Migrate{}, err
+	}
+	return m, nil
+}
+
 // fetchFunc returns the secrets stored for an environment, by variable name.
 type fetchFunc func(context.Context, Environment) (map[string]string, error)
 
 // load merges the sources in a map, never in the process environment, so child
 // processes do not inherit the secrets.
 func load(ctx context.Context, vars map[string]string, dotenv string, fetch fetchFunc) (Config, error) {
-	vars = maps.Clone(vars)
-	dropEmpty(vars)
-
-	// AWS always sets APP_ENV, so it never reads a stray .env.
-	if vars["APP_ENV"] == "" {
-		file, err := readDotenv(dotenv)
-		if err != nil {
-			return Config{}, err
-		}
-		maps.Copy(file, vars) // variables already set win
-		vars = file
-		dropEmpty(vars)
+	vars, err := withDotenv(vars, dotenv)
+	if err != nil {
+		return Config{}, err
 	}
 
 	if e := Environment(vars["APP_ENV"]); e.deployed() {
@@ -123,12 +154,37 @@ func load(ctx context.Context, vars map[string]string, dotenv string, fetch fetc
 		dropEmpty(vars)
 	}
 
-	var c Config
-	err := env.ParseWithOptions(&c, env.Options{Environment: vars})
-	if err := errors.Join(append(describe(err), c.unsafe()...)...); err != nil {
+	c, errs := parse[Config](vars)
+	errs = append(errs, checkDatabaseURL("DATABASE_URL", c.DatabaseURL, c.Env)...)
+	errs = append(errs, c.unsafe()...)
+	if err := errors.Join(errs...); err != nil {
 		return Config{}, err
 	}
 	return c, nil
+}
+
+// withDotenv returns a copy of vars, with the settings file added when APP_ENV
+// is unset. AWS always sets APP_ENV, so it never reads a stray .env.
+func withDotenv(vars map[string]string, path string) (map[string]string, error) {
+	vars = maps.Clone(vars)
+	dropEmpty(vars)
+	if vars["APP_ENV"] != "" {
+		return vars, nil
+	}
+	file, err := readDotenv(path)
+	if err != nil {
+		return nil, err
+	}
+	maps.Copy(file, vars) // variables already set win
+	dropEmpty(file)
+	return file, nil
+}
+
+// parse fills a settings struct and lists every problem.
+func parse[T any](vars map[string]string) (T, []error) {
+	var settings T
+	err := env.ParseWithOptions(&settings, env.Options{Environment: vars})
+	return settings, describe[T](err)
 }
 
 // dropEmpty makes a variable set to nothing or only spaces, as in "JWT_KEY=",
@@ -153,6 +209,23 @@ func readDotenv(path string) (map[string]string, error) {
 	}
 }
 
+// checkDatabaseURL never quotes the address, which holds a password. A missing
+// one is already reported.
+func checkDatabaseURL(name string, address Secret, e Environment) []error {
+	if !address.IsSet() {
+		return nil
+	}
+	u, err := url.Parse(address.Reveal())
+	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") || u.Host == "" {
+		return []error{fmt.Errorf("%s is not a postgres:// address", name)}
+	}
+	// Weaker modes may fall back to plain text or accept any certificate.
+	if e.deployed() && !slices.Equal(u.Query()["sslmode"], []string{"verify-full"}) {
+		return []error{fmt.Errorf("%s needs sslmode=verify-full in %s", name, e)}
+	}
+	return nil
+}
+
 // unsafe lists settings that staging and production refuse.
 func (c Config) unsafe() []error {
 	if !c.Env.deployed() {
@@ -161,11 +234,14 @@ func (c Config) unsafe() []error {
 	var errs []error
 	if !c.OriginSecret.IsSet() {
 		errs = append(errs, fmt.Errorf("ORIGIN_SECRET is required in %s", c.Env))
-	} else if len(c.OriginSecret.Reveal()) < minOriginSecret {
-		errs = append(errs, fmt.Errorf("ORIGIN_SECRET needs at least %d characters in %s", minOriginSecret, c.Env))
+	} else if len(c.OriginSecret.Reveal()) < minSecret {
+		errs = append(errs, fmt.Errorf("ORIGIN_SECRET needs at least %d characters in %s", minSecret, c.Env))
 	}
-	if c.OriginSecretPrevious.IsSet() && len(c.OriginSecretPrevious.Reveal()) < minOriginSecret {
-		errs = append(errs, fmt.Errorf("ORIGIN_SECRET_PREVIOUS needs at least %d characters in %s", minOriginSecret, c.Env))
+	if c.OriginSecretPrevious.IsSet() && len(c.OriginSecretPrevious.Reveal()) < minSecret {
+		errs = append(errs, fmt.Errorf("ORIGIN_SECRET_PREVIOUS needs at least %d characters in %s", minSecret, c.Env))
+	}
+	if len(c.InternalSecret.Reveal()) < minSecret {
+		errs = append(errs, fmt.Errorf("INTERNAL_SECRET needs at least %d characters in %s", minSecret, c.Env))
 	}
 	if c.JWTKey.isExample() {
 		errs = append(errs, fmt.Errorf("JWT_KEY is the public example key, refused in %s", c.Env))
@@ -177,7 +253,7 @@ func (c Config) unsafe() []error {
 }
 
 // describe rewrites the library's errors to name the variable, not the Go field.
-func describe(err error) []error {
+func describe[T any](err error) []error {
 	if err == nil {
 		return nil
 	}
@@ -195,16 +271,16 @@ func describe(err error) []error {
 		case errors.As(e, &missing):
 			e = fmt.Errorf("%s is not set", missing.Key)
 		case errors.As(e, &bad):
-			e = fmt.Errorf("%s: %w", variable(bad.Name), bad.Err)
+			e = fmt.Errorf("%s: %w", variable[T](bad.Name), bad.Err)
 		}
 		errs = append(errs, e)
 	}
 	return errs
 }
 
-// variable returns the environment variable a Config field is read from.
-func variable(field string) string {
-	f, ok := reflect.TypeFor[Config]().FieldByName(field)
+// variable returns the environment variable a field of T is read from.
+func variable[T any](field string) string {
+	f, ok := reflect.TypeFor[T]().FieldByName(field)
 	if !ok {
 		return field
 	}
