@@ -25,7 +25,7 @@ GITLEAKS   := docker run --rm --user $(shell id -u):$(shell id -g) -v $(CURDIR):
               ghcr.io/gitleaks/gitleaks:$(GITLEAKS_VERSION)
 
 .DEFAULT_GOAL := help
-.PHONY: help setup keys up down fmt lint tidy-check test test-unit vuln secrets secrets-staged check
+.PHONY: help setup keys up down dev fmt lint tidy-check test test-unit vuln secrets secrets-staged check
 
 help: ## List the commands
 	@grep -hE '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-16s %s\n", $$1, $$2}'
@@ -44,6 +44,9 @@ up: ## Start local services (Postgres)
 
 down: ## Stop local services; the data is kept
 	docker compose down
+
+dev: | $(CACHE) ## Run the API and restart it when the code changes
+	go tool air
 
 fmt: | $(CACHE) ## Format the code
 	$(GOLANGCI) fmt

@@ -27,21 +27,34 @@ The `draft` branch holds the first version of the backend, written before the st
 | --- | --- | --- | --- | --- |
 | [x] | **B1 Repo setup** | Go module, Makefile, Docker Compose (Postgres 17), linters, git hooks, CI checks, `CLAUDE.md`, README, `staging` and `main` branches | 17, 18 | `make up` and `make check` pass locally and in CI |
 | [x] | **B2 Config and logging** | Typed config, `.env.example`, SSM loading, secret type; slog with redaction and request fields | 1, 2, 3 | A bad config lists every problem; tests prove secrets are never printed |
-| [ ] | **B3 Errors and HTTP server** | `apperr` kinds, error response with request id, middleware, `/healthz`, clean shutdown | 3, 4, 11, 15 | `/healthz` answers locally; a panic gives a 500 with a request id that finds its log line |
-| [ ] | **B4 Database** | pgx pool, `InTx` with deadlock retry, `sangh migrate`, one schema per module, named constraints, database users, sqlc, test database setup | 7, 8, 14 | Migrations run up, down, up; the app user cannot delete user content |
-| [ ] | **B5 API spec and validation** | In `api-spec`: remove `/v1`, add `nonce`, `POST /me/deletion`, `GET /app-config`, flat responses, `oasdiff`, Dart client check. In the backend: `make spec`, generated types, request validation, minimum app version check | 5, 11 | A bad request lists every bad field; tests check responses against the spec |
-| [ ] | **B6 Outbox and worker** | `outbox`, `outbox_deliveries`, many handlers per event, in-process and SQS queues, retries, daily sweep | 8, 12 | One failing handler neither blocks nor repeats another; lost events are resent |
-| [ ] | **B7 Rate limits and idempotency** | Named limit rules, write-limit middleware, `idempotency.Run` | 8, 13 | Tests with simultaneous duplicate requests create one thing |
+| [x] | **B3 Errors and HTTP server** | `apperr` kinds, error response with request id, middleware, `/healthz`, clean shutdown | 3, 4, 11, 15 | `/healthz` answers locally; a panic gives a 500 with a request id that finds its log line |
+| [ ] | **B4 Database** | pgx pool, `InTx` with deadlock retry, `sangh migrate`, one schema per module, named constraints, database users, sqlc, test database setup, `GET /internal/health/deep` (database reachable, migration version matches the build; not reachable from outside) | 7, 8, 14, 15 | Migrations run up, down, up; the app user cannot delete user content |
+| [ ] | **B5 API spec and validation** | In `api-spec`: remove `/v1`, add `nonce`, `POST /me/deletion`, `GET /app-config`, flat responses, `oasdiff`, Dart client check. In the backend: `make spec`, generated types, request validation, minimum app version check (426), `operation` in the request log line. See the notes from B3 | 5, 11 | A bad request lists every bad field; tests check responses against the spec |
+| [ ] | **B6 Outbox and worker** | `sangh worker`, `POST /internal/events`, `outbox`, `outbox_deliveries`, many handlers per event, in-process and SQS queues, retries, daily sweep | 8, 12 | One failing handler neither blocks nor repeats another; lost events are resent |
+| [ ] | **B7 Rate limits and idempotency** | Named limit rules, write-limit middleware, `idempotency.Run`, caller's IP passed to the services | 8, 13 | Tests with simultaneous duplicate requests create one thing |
 
 ### Backend accounts
 
 | Done | Task | Scope | Topics and requirements | Done when |
 | --- | --- | --- | --- | --- |
-| [ ] | **B8 Sessions** | Access and refresh tokens, key rotation, 60 s refresh grace, session check on every request, logout | 9; AUTH-06 | Reusing an old refresh token after the grace period ends the session |
+| [ ] | **B8 Sessions** | Access and refresh tokens, key rotation, 60 s refresh grace, session check on every request, logout. As the first module, it also adds the import test for module boundaries | 6, 9; AUTH-06 | Reusing an old refresh token after the grace period ends the session |
 | [ ] | **B9 Email-code sign-in** | Send and verify codes, mailer (log and SES), HMAC of the email, review account, `make token` | 9, 13, 16; AUTH-02 | Full sign-in works with curl, with the code read from the log |
 | [ ] | **B10 Google and Apple sign-in** | Token and nonce checks, linking by verified email, encrypted Apple refresh token | 9, 16; AUTH-01, AUTH-09 | Tests with locally signed tokens pass, including linking and refused tokens |
 | [ ] | **B11 Onboarding, profile, deletion** | Age, handle, name and bio, onboarding gate, devices, delete and restore, Apple revoke | 9, 11; AUTH-03, 04, 05, 08, 10 | Sign up, onboard, delete and return works end to end through the API |
-| [ ] | **B12 Staging deployment** | `sangh-infra` Terraform for staging, Neon, deploy pipeline, smoke test, alarms, runbooks. Both Lambda roles need `ssm:GetParametersByPath` and decryption on `/sangh/<env>/`; the migrator login must be stored outside that path, where the Lambdas cannot read it | 15, 16, 18, 19 | Merging to `staging` deploys, and `/healthz` answers over the internet |
+| [ ] | **B12 Staging deployment** | `sangh-infra` Terraform for staging, Neon, deploy pipeline, smoke test, CloudWatch metrics, alarms, runbooks. See the notes from B3. Both Lambda roles need `ssm:GetParametersByPath` and decryption on `/sangh/<env>/`; the migrator login must be stored outside that path, where the Lambdas cannot read it | 15, 16, 18, 19 | Merging to `staging` deploys, and `/healthz` answers over the internet |
+
+**Notes from B3 for later tasks**
+
+What B3 left in place, and what each task must add to it:
+
+- **Every module (B8 on):** list failures in the module's `errors.go` with `apperr` constructors. Return errors and never log them; `httpx` logs a 5xx once and answers. Take a `clock.Clock` instead of calling `time.Now`.
+- **B4:** a database that cannot be reached is `apperr.Unavailable("service_unavailable", …)`, which also sends `Retry-After`. Close the pool after `httpx.Serve` returns, so running requests can finish. `/internal/health/deep` must refuse calls from outside even when they carry the origin secret.
+- **B5:** the spec's `Error` needs `request_id` (required) and `details` always present, `null` when empty. Serve `/healthz` through the generated types, still before `RequireOrigin` in `internal/app/app.go`. Validation runs after `RequireOrigin`. Error text from the validator must not reach the client unless it is safe to show. Add 426 as a new `apperr` kind.
+- **B6:** the worker reuses `httpx.New` and `httpx.Serve`, without `RequireOrigin` because it has no public address. Save `logging.RequestID(ctx)` with each outbox event, and put it back with `logging.WithRequestID` when the event runs.
+- **B7, B9:** `clientIP` in `httpx/origin.go` is private and used only for the log line. Put the address in the request context so per-IP limits can read it; never read the header anywhere else.
+- **B8:** after checking the session, call `c.SetContext(logging.WithUserID(…))`, and `user_id` appears in every log line of the request.
+- **A1 to A3:** `HOST=127.0.0.1` in `.env` keeps the API on your machine. For a real phone, use `adb reverse tcp:8080 tcp:8080` over USB, or empty `HOST` on a network you trust.
+- **B12:** leave `HOST` unset on Lambda. CloudFront adds `X-Origin-Secret` to every request and forwards `CloudFront-Viewer-Address`, `X-App-Version` and `X-Platform`. The Lambda Web Adapter uses `PORT` and checks `/healthz`. The warm-up call is `GET /healthz`. Set `version` with `-ldflags "-X main.version=…"`. Requests by status class and latency are counted from `httpx`.
 
 B12 may be split: AWS infrastructure first, then the deploy pipeline. Profile photo upload waits for the media module in Phase 3.
 
@@ -53,7 +66,7 @@ Starts after B9. A1 to A3 run against the backend on your machine, so they do no
 | --- | --- | --- | --- | --- |
 | [x] | **A0 App standards** | Agree the app's own choices before any code: structure, state, errors, storage, testing, flavors, release. Start from `docs/reference/technical-architecture.md` | none | `mobile-app/docs/app-standards.md` is agreed |
 | [x] | **A1 App skeleton** | Flutter project, dev/staging/prod flavors, theme from the colour palette, navigation, CI | none | The app opens on a real Android phone |
-| [ ] | **A2 API client** | Generated Dart client, token storage, one refresh at a time, error handling, update screen | AUTH-06 | The app stays signed in after its access token expires |
+| [ ] | **A2 API client** | Generated Dart client, token storage, one refresh at a time, error handling (branch on `code`, never on `message`; show `request_id` on unexpected errors so testers can quote it), `X-App-Version` and `X-Platform` on every request, update screen | AUTH-06 | The app stays signed in after its access token expires |
 | [ ] | **A3 Email sign-in and onboarding** | Email and code screens, age, handle, name and bio, empty feed | AUTH-02 to 05 | A new user reaches the empty feed on a real phone |
 | [ ] | **A4 Google and Apple sign-in** | Both buttons, with nonce. Needs B10, and B12 for the iPhone, which can only reach the staging backend | AUTH-01, AUTH-09 | Google works on Android; Google and Apple work on an iPhone |
 | [ ] | **A5 Settings** | Edit profile, sign out, delete account. Needs B11 | AUTH-04, 05, 06, 08 | All three work on a real phone |
@@ -73,5 +86,6 @@ Split into tasks when the phase before is nearly finished, so the list uses what
 
 ## To sort out
 
+- [ ] The API specification's error example shows `"request_id": "01J..."`; it is a UUID, such as `"0192..."`. Update the original document first, then the copy.
 - [ ] Choose the local photo storage for development (Phase 3).
 - [ ] The database design says the role catalogue lives in the Group module; topic 10 moved it to `authz`. Update the original document first, then the copy (before Phase 2).
