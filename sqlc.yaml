@@ -1,0 +1,24 @@
+# Typed Go from each module's queries.sql; `make gen` runs it. Every module gets
+# its own entry, with the code under its internal/ so no other module can import it.
+version: "2"
+overrides:
+  go:
+    overrides:
+      - {db_type: uuid, go_type: github.com/google/uuid.UUID}
+      - {db_type: uuid, nullable: true, go_type: {import: github.com/google/uuid, type: UUID, pointer: true}}
+      - {db_type: timestamptz, go_type: time.Time}
+      - {db_type: timestamptz, nullable: true, go_type: {import: time, type: Time, pointer: true}}
+      - {db_type: citext, go_type: string}
+      - {db_type: citext, nullable: true, go_type: {type: string, pointer: true}}
+sql:
+  - engine: postgresql
+    schema: migrations
+    queries: internal/authn/queries.sql
+    gen:
+      go:
+        package: store
+        out: internal/authn/internal/store
+        sql_package: pgx/v5
+        emit_pointers_for_null_types: true
+        emit_empty_slices: true
+        omit_unused_structs: true

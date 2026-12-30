@@ -1,9 +1,10 @@
 // Command sangh is the whole backend: one program, one Docker image.
 //
-//	sangh api       serve the API
-//	sangh version   print the build version
+//	sangh api                      serve the API
+//	sangh migrate up|down|status   change the database schema
+//	sangh version                  print the build version
 //
-// The migrate and worker commands arrive with tasks B4 and B6.
+// The worker command arrives with task B6.
 package main
 
 import (
@@ -19,6 +20,7 @@ import (
 
 	"github.com/sangh-social/monolith-backend/internal/app"
 	"github.com/sangh-social/monolith-backend/internal/platform/config"
+	"github.com/sangh-social/monolith-backend/internal/platform/db"
 	"github.com/sangh-social/monolith-backend/internal/platform/httpx"
 	"github.com/sangh-social/monolith-backend/internal/platform/logging"
 )
@@ -26,7 +28,7 @@ import (
 // version is the git commit, set at build time with -ldflags.
 var version = "dev"
 
-var errUsage = errors.New("usage: sangh api | version")
+var errUsage = errors.New("usage: sangh api | migrate up|down|status | version")
 
 func main() {
 	// Lambda, Docker and air stop the program with SIGTERM or an interrupt.
@@ -41,6 +43,9 @@ func main() {
 
 // run holds the program's logic so tests can call it without starting a process.
 func run(ctx context.Context, args []string, out io.Writer) error {
+	if len(args) == 2 && args[0] == "migrate" {
+		return runMigrate(ctx, args[1], out)
+	}
 	if len(args) != 1 {
 		return errUsage
 	}
@@ -63,10 +68,46 @@ func runAPI(ctx context.Context, out io.Writer) error {
 	}
 	log := logging.New(out, cfg.LogLevel, string(cfg.LogFormat), version)
 
+	database, err := db.Open(ctx, cfg.DatabaseURL.Reveal(), db.PoolSize)
+	if err != nil {
+		return fmt.Errorf("DATABASE_URL: %w", err)
+	}
+	defer database.Close() // after Serve, so running requests can finish
+
 	var lc net.ListenConfig
 	ln, err := lc.Listen(ctx, "tcp", net.JoinHostPort(cfg.Host, strconv.Itoa(int(cfg.Port))))
 	if err != nil {
 		return err
 	}
-	return httpx.Serve(ctx, app.API(cfg, log, version), ln, log)
+	return httpx.Serve(ctx, app.API(cfg, log, version, database), ln, log)
+}
+
+// runMigrate changes the database schema. A deploy runs it before the new code
+// goes live; the API never does.
+func runMigrate(ctx context.Context, command string, out io.Writer) (err error) {
+	var action func(*db.Migrator, context.Context) error
+	switch command {
+	case "up":
+		action = (*db.Migrator).Up
+	case "down":
+		action = (*db.Migrator).Down
+	case "status":
+		action = (*db.Migrator).Status
+	default:
+		return fmt.Errorf("unknown migrate command %q: %w", command, errUsage)
+	}
+
+	cfg, err := config.LoadMigrate()
+	if err != nil {
+		return fmt.Errorf("settings:\n%w", err)
+	}
+	if command == "down" && !cfg.AllowsDown() {
+		return fmt.Errorf("migrate down is not allowed in %s; write a new migration instead", cfg.Env)
+	}
+	m, err := db.NewMigrator(cfg.DatabaseURL.Reveal(), logging.New(out, cfg.LogLevel, string(cfg.LogFormat), version))
+	if err != nil {
+		return fmt.Errorf("MIGRATOR_DATABASE_URL: %w", err)
+	}
+	defer func() { err = errors.Join(err, m.Close()) }()
+	return action(m, ctx)
 }

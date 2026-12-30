@@ -19,7 +19,7 @@ Three environments: **dev**, **staging**, **production**. `APP_ENV` accepts only
 | Address | `localhost:8080` | `api.staging.<domain>` | `api.<domain>` |
 
 - **One image everywhere.** The image that passed on staging is the one promoted to production. Code never branches on the environment name; each difference is a named setting. The only exception: in staging and production the app refuses to start with an unsafe setting (such as email printed to the log).
-- **Tests are a command, not an environment.** `make test` needs only Docker: tests start a throwaway Postgres container (or reuse the dev one) and give each test a fresh database. Tests build their own settings in code with fake keys and fake email and push. CI runs the same command.
+- **Tests are a command, not an environment.** `make test` needs only Docker: it starts the `postgres-test` service from Docker Compose, with its data in memory, and gives each test a fresh database. Tests build their own settings in code with fake keys and fake email and push. CI runs the same command.
 - **One AWS account.** Every resource is named by environment (`sangh-staging-api`, `sangh-production-api`), and each environment's IAM role can reach only its own resources.
 - **Secrets** live in SSM Parameter Store under `/sangh/staging/` and `/sangh/production/`, and the app reads them at cold start. They never pass through Terraform, whose state file would hold them in plain text. Normal settings are Lambda environment variables set by Terraform. In dev, both come from a git-ignored `.env`, documented by the committed `.env.example`.
 - **Deploys:** the `staging` branch deploys to staging and `main` to production, using the same image (topic 18).
@@ -148,7 +148,7 @@ internal/group/
 | --- | --- |
 | One deployable | One binary, one image |
 | Modules follow business capabilities | The ten modules from the system design |
-| Each module owns its data | **One Postgres schema per module** (`authn`, `groups`, `governance`, `post`, `chat`, `media`, `notification`, `moderation`; `authz` and `profile` own none; `group` uses `groups` because `group` is reserved). Queries always name the schema. Foreign keys across schemas are allowed. Only the owner reads or writes its schema |
+| Each module owns its data | **One Postgres schema per module** (`authn`, `groups`, `governance`, `post`, `chat`, `media`, `notification`, `moderation`; the shared support tables sit in `platform`; `authz` and `profile` own none; `group` uses `groups` because `group` is reserved). Queries always name the schema. Foreign keys across schemas are allowed. Only the owner reads or writes its schema |
 | Small public API, the rest hidden | Exported `Service` methods, types, errors and event payloads are the contract; generated store code lives under the module's own `internal/`, so importing it from elsewhere does not compile |
 | Talk only through the API or events | Direct call when the answer must be right now; outbox event when a short delay is fine |
 | No shared data models | Modules pass ids and small types from the provider's public API, never another module's rows |
@@ -175,10 +175,12 @@ internal/group/
 | Part | Choice | Why | Not chosen |
 | --- | --- | --- | --- |
 | Driver | `pgx/v5` with its pool | Fastest, most complete Go driver; sqlc supports it | `database/sql` + `lib/pq` (maintenance mode) |
-| Address | Neon's **pooled** address (PgBouncer) | Many short-lived Lambda instances would exhaust direct connections | Direct address |
+| Address | API and worker: Neon's **pooled** address (PgBouncer). `sangh migrate`: the **direct** address, in its own setting `MIGRATOR_DATABASE_URL`, which the API never reads | Many short-lived Lambda instances would exhaust direct connections; migrations are one connection doing long work | Direct address for the app |
+| TLS | Staging and production refuse an address without `sslmode=verify-full` | Weaker modes can fall back to plain text or accept any certificate | The driver's default |
+| First connection | On the first query, never at startup | Starting up and `/healthz` must not wake Neon | Checking the database at startup |
 | Pool size | 2 connections per Lambda instance | One request at a time per instance; the second covers work started inside it | Large pools |
 | Pooler limits | No session features: no LISTEN/NOTIFY, no session advisory locks, no `SET`; row locks inside a transaction are fine | The pooler reassigns the connection after each transaction | — |
-| Timeouts | `statement_timeout` 5 s, `lock_timeout` 3 s, `idle_in_transaction_session_timeout` 10 s, set on the database role | Slow queries and stuck locks fail fast instead of piling up | No timeouts |
+| Timeouts | `statement_timeout` 5 s, `lock_timeout` 3 s, `idle_in_transaction_session_timeout` 10 s, set on `sangh_app`; `sangh_migrator` has only the `lock_timeout`, because building an index can be slow | Slow queries and stuck locks fail fast instead of piling up | No timeouts |
 
 **Writing queries**
 
@@ -192,16 +194,16 @@ internal/group/
 
 - Kept: UUID v7 ids made in Go, `timestamptz` in UTC, `deleted_at` soft deletes, snake_case, no `ON DELETE CASCADE`.
 - **Change: `text` + `CHECK` instead of Postgres `ENUM` types.** Enum values can't be removed or renamed without rebuilding the type; a `CHECK` changes in one short migration. Unknown values are still refused.
-- **Change: every constraint named explicitly** (`uq_users_handle`, `fk_posts_group`, `ck_users_status`). Error translation maps constraint names to error codes, so names must never be Postgres-generated.
+- **Change: every constraint named explicitly** (`uq_users_handle`, `fk_posts_group`, `ck_users_status`). Error translation maps constraint names to error codes, so names must never be Postgres-generated. Prefixes: `pk_`, `uq_`, `fk_`, `ck_`, and `ix_<table>_<columns>` for other indexes; a test checks them.
 
 **Database users**
 
 | User | Can do | Used by |
 | --- | --- | --- |
 | `sangh_migrator` | Owns the schemas; create, alter, drop | `sangh migrate` only |
-| `sangh_app` | Read and write data; no schema changes. **No DELETE on user-content tables**; DELETE only on technical tables the daily sweep cleans | API and worker |
+| `sangh_app` | Read and write data; no schema changes. **No DELETE on user-content tables**; DELETE only on technical tables: those the daily sweep cleans, and `authn.devices`, whose row logout removes | API and worker |
 
-This enforces the soft-delete rule in the database: a bug cannot hard-delete user content.
+This enforces the soft-delete rule in the database: a bug cannot hard-delete user content. `deploy/postgres/roles.sql` creates both users; each migration grants what `sangh_app` may do with its tables. Tests connect as `sangh_app`, and one lists every table it may delete from.
 
 **Migrations**
 
@@ -209,9 +211,9 @@ This enforces the soft-delete rule in the database: a bug cannot hard-delete use
 | --- | --- | --- | --- |
 | Tool | **goose**, SQL files embedded in the binary | Plain SQL; `sangh migrate up` runs wherever the image runs | golang-migrate; Atlas (heavier) |
 | Numbering | Sequential, module in the name: `00001_authn_accounts.sql`, `00002_groups_core.sql` | Readable order; one developer rarely clashes | Timestamps |
-| When they run | **Separate deploy step before** new code goes live: CI runs the image as `sangh migrate up` with the migrator user. Never on startup in staging or production; dev may auto-migrate | Lambda instances must not race to migrate; a failed migration stops the deploy before new code is live | Migrating on startup |
+| When they run | **Separate deploy step before** new code goes live: CI runs the image as `sangh migrate up` with the migrator user. Never on startup; in dev, run `make migrate` | Lambda instances must not race to migrate; a failed migration stops the deploy before new code is live | Migrating on startup |
 | Compatibility | Every migration works with the code already running (expand, then contract). Rename = add column → write both → backfill → read new only → drop old later | Lambda rollbacks don't undo migrations | Breaking changes in one step |
-| Rolling back | Down migrations exist for dev only; **never run in staging or production**. Mistakes are fixed with a new forward migration | Down migrations on live data can lose it | Relying on `migrate down` |
+| Rolling back | Down migrations exist for dev only; **refused in staging and production**. Mistakes are fixed with a new forward migration | Down migrations on live data can lose it | Relying on `migrate down` |
 | Big indexes | `CREATE INDEX CONCURRENTLY`, in its own migration file (no transaction) | No table lock while building | — |
 
 **Seed data:** `sangh seed` fills dev and staging with fake users, groups and posts; it refuses to run in production.
@@ -455,7 +457,7 @@ From the docs: outbox in the same transaction, SQS, a separate `sangh-worker` La
 
 | Part | Choice | Why | Not chosen |
 | --- | --- | --- | --- |
-| Database | Real Postgres, never mocked: each test gets its own database cloned from a migrated template (testcontainers locally, a service container in CI) | Most risk is in SQL, locks, constraints and privacy filters, which mocks can't exercise. Cost: Docker and ~10–30 s per full run | Mocked store; SQLite; one shared test database |
+| Database | Real Postgres, never mocked: each test gets its own database cloned from a migrated template (the `postgres-test` service in Docker Compose, the same locally and in CI) | Most risk is in SQL, locks, constraints and privacy filters, which mocks can't exercise. Cost: Docker | Mocked store; SQLite; one shared test database; testcontainers (about 50 more modules, and a container per test package) |
 | External services | In-memory fakes behind interfaces (Mailer, Push, S3 presigner, Scheduler) recording calls; a local key server signs real Google/Apple test JWTs | Fast, offline, deterministic; token checks still run | Real providers; HTTP mocking libraries |
 | Real providers | Manual checks on staging plus a post-deploy smoke test | — | — |
 | Time | Injected clock, advanced in tests | Cooldowns and notices tested instantly | `time.Sleep` |
@@ -526,7 +528,8 @@ Already covered elsewhere: tokens and sessions (9), authorization (10), validati
 
 | Part | Choice | Why | Not chosen |
 | --- | --- | --- | --- |
-| API entry | Only through CloudFront; the function URL rejects requests without the origin secret in `X-Origin-Secret`, except `/healthz`; `ORIGIN_SECRET_PREVIOUS` is also accepted during rotation. `CloudFront-Viewer-Address` is believed only after this check | No bypassing CloudFront | CloudFront OAC with IAM auth (POST/PUT clients must send a body SHA-256 header) |
+| API entry | Only through CloudFront; the function URL rejects requests without the origin secret in `X-Origin-Secret`, except `/healthz` and `/internal/*`; `ORIGIN_SECRET_PREVIOUS` is also accepted during rotation. `CloudFront-Viewer-Address` is believed only after this check | No bypassing CloudFront | CloudFront OAC with IAM auth (POST/PUT clients must send a body SHA-256 header) |
+| Internal routes | `/internal/health/deep` needs its own secret in `X-Internal-Secret`. Without it, or with an `X-Origin-Secret` header (so through CloudFront), the answer is 404. No secret set means nobody gets in | The smoke test runs on GitHub, outside AWS, and calls the function URL | The origin secret: CloudFront adds it to every outside request |
 | Worker | No public address; invoked only by SQS and Scheduler | — | — |
 | TLS | TLS 1.2+ at CloudFront; HSTS on web pages | Standard | — |
 | App certificate pinning | None | AWS certificate rotation would lock out installed apps | Pinning |
@@ -577,9 +580,9 @@ Already covered elsewhere: tokens and sessions (9), authorization (10), validati
 | Signing in | Email code shown in the log; `make token HANDLE=…` prints an access token | No Google/Apple setup for daily work | — |
 | Hot reload | air | Fast feedback | Manual restarts |
 
-**Pinned tools:** oapi-codegen, air and goose through the `go.mod` `tool` directive (`go tool …`); sqlc and golangci-lint as pinned Docker images via the Makefile; Go through the `toolchain` line.
+**Pinned tools:** oapi-codegen and air through the `go.mod` `tool` directive (`go tool …`); goose as a library only, because its command would add over 60 modules, so `make migrate-new` is a few lines of shell; sqlc and golangci-lint as pinned Docker images via the Makefile; Go through the `toolchain` line.
 
-**Makefile** (CI runs the same targets): `setup`, `up`/`down`, `dev`, `gen`, `migrate-new NAME=…`, `migrate`, `seed`, `token`, `keys`, `spec V=…`, `lint`, `fmt`, `test`, `test-unit`, and `check` (everything CI runs).
+**Makefile** (CI runs the same targets): `setup`, `up`/`down`, `dev`, `gen`, `gen-check`, `migrate-new NAME=…`, `migrate`, `seed`, `token`, `keys`, `spec V=…`, `lint`, `fmt`, `test`, `test-unit`, and `check` (everything CI runs).
 
 **Code checks**
 
@@ -592,7 +595,7 @@ Already covered elsewhere: tokens and sessions (9), authorization (10), validati
 
 **Git workflow:** trunk-based, short branches, pull requests, squash merge; Conventional Commits (`feat(group): …`, `fix(authn): …`) so release notes can be generated.
 
-**Also:** `.editorconfig`, `.env.example`, `CLAUDE.md` with these commands, README with `make setup && make up && make dev`.
+**Also:** `.editorconfig`, `.env.example`, `CLAUDE.md` with these commands, README with `make setup && make up && make migrate && make dev`.
 
 ## 18. CI/CD and releases
 

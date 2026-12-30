@@ -10,6 +10,7 @@ import (
 	"github.com/gofiber/fiber/v3"
 
 	"github.com/sangh-social/monolith-backend/internal/platform/apperr"
+	"github.com/sangh-social/monolith-backend/internal/platform/db"
 	"github.com/sangh-social/monolith-backend/internal/platform/logging"
 )
 
@@ -52,6 +53,10 @@ func (o observer) respond(c fiber.Ctx, err error) error {
 func expected(err error) *apperr.Error {
 	if e, ok := apperr.As(err); ok && e.Kind != apperr.KindInternal {
 		return e
+	}
+	// Here and not in each module, so none can forget it.
+	if db.Unreachable(err) {
+		return apperr.Unavailable("service_unavailable", "Sangh is not available right now. Please try again.")
 	}
 	var fe *fiber.Error
 	if errors.As(err, &fe) && fe.Code < http.StatusInternalServerError {

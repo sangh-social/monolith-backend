@@ -28,7 +28,7 @@ The `draft` branch holds the first version of the backend, written before the st
 | [x] | **B1 Repo setup** | Go module, Makefile, Docker Compose (Postgres 17), linters, git hooks, CI checks, `CLAUDE.md`, README, `staging` and `main` branches | 17, 18 | `make up` and `make check` pass locally and in CI |
 | [x] | **B2 Config and logging** | Typed config, `.env.example`, SSM loading, secret type; slog with redaction and request fields | 1, 2, 3 | A bad config lists every problem; tests prove secrets are never printed |
 | [x] | **B3 Errors and HTTP server** | `apperr` kinds, error response with request id, middleware, `/healthz`, clean shutdown | 3, 4, 11, 15 | `/healthz` answers locally; a panic gives a 500 with a request id that finds its log line |
-| [ ] | **B4 Database** | pgx pool, `InTx` with deadlock retry, `sangh migrate`, one schema per module, named constraints, database users, sqlc, test database setup, `GET /internal/health/deep` (database reachable, migration version matches the build; not reachable from outside) | 7, 8, 14, 15 | Migrations run up, down, up; the app user cannot delete user content |
+| [x] | **B4 Database** | pgx pool, `InTx` with deadlock retry, `sangh migrate`, one schema per module, named constraints, database users, sqlc, test database setup, `GET /internal/health/deep` (database reachable, migration version matches the build; not reachable from outside) | 7, 8, 14, 15 | Migrations run up, down, up; the app user cannot delete user content |
 | [ ] | **B5 API spec and validation** | In `api-spec`: remove `/v1`, add `nonce`, `POST /me/deletion`, `GET /app-config`, flat responses, `oasdiff`, Dart client check. In the backend: `make spec`, generated types, request validation, minimum app version check (426), `operation` in the request log line. See the notes from B3 | 5, 11 | A bad request lists every bad field; tests check responses against the spec |
 | [ ] | **B6 Outbox and worker** | `sangh worker`, `POST /internal/events`, `outbox`, `outbox_deliveries`, many handlers per event, in-process and SQS queues, retries, daily sweep | 8, 12 | One failing handler neither blocks nor repeats another; lost events are resent |
 | [ ] | **B7 Rate limits and idempotency** | Named limit rules, write-limit middleware, `idempotency.Run`, caller's IP passed to the services | 8, 13 | Tests with simultaneous duplicate requests create one thing |
@@ -55,6 +55,15 @@ What B3 left in place, and what each task must add to it:
 - **B8:** after checking the session, call `c.SetContext(logging.WithUserID(…))`, and `user_id` appears in every log line of the request.
 - **A1 to A3:** `HOST=127.0.0.1` in `.env` keeps the API on your machine. For a real phone, use `adb reverse tcp:8080 tcp:8080` over USB, or empty `HOST` on a network you trust.
 - **B12:** leave `HOST` unset on Lambda. CloudFront adds `X-Origin-Secret` to every request and forwards `CloudFront-Viewer-Address`, `X-App-Version` and `X-Platform`. The Lambda Web Adapter uses `PORT` and checks `/healthz`. The warm-up call is `GET /healthz`. Set `version` with `-ldflags "-X main.version=…"`. Requests by status class and latency are counted from `httpx`.
+
+**Notes from B4 for later tasks**
+
+- **Every module (B8 on):** each migration names every constraint and index, creates its schema if new, and grants `sangh_app` what it may do. A new table with DELETE must be added to the list in `TestAppPermissions`. Add an entry to `sqlc.yaml` and run `make gen`.
+- **Every module:** services open transactions with `db.InTx` and pass the `tx` to `store.New`. The function may run again after a deadlock, so it must change nothing except through `tx`. Turn a refused write into the module's own error with `db.Constraint(err)`. An unreachable database becomes a 503 by itself.
+- **Tests:** `testdb.New(t)` gives a fresh database with the API's permissions.
+- **B5:** add `/internal/health/deep` and its `migration_mismatch` error to the spec, or decide to leave internal routes out of it.
+- **B6, B7:** the first of them creates the `platform` schema. `AfterCommit` functions run before the request is answered, so keep them short.
+- **B12:** run `deploy/postgres/roles.sql` on Neon once. `INTERNAL_SECRET` and `DATABASE_URL` (pooled) go under `/sangh/<env>/`; `MIGRATOR_DATABASE_URL` (direct) stays outside it and is passed to `sangh migrate up` with `APP_ENV`. CloudFront must not forward `/internal/*`. The smoke test calls the function URL with `X-Internal-Secret`. Check that Neon's pooler accepts the prepared statements `pgx` uses by default.
 
 B12 may be split: AWS infrastructure first, then the deploy pipeline. Profile photo upload waits for the media module in Phase 3.
 
@@ -89,3 +98,6 @@ Split into tasks when the phase before is nearly finished, so the list uses what
 - [ ] The API specification's error example shows `"request_id": "01J..."`; it is a UUID, such as `"0192..."`. Update the original document first, then the copy.
 - [ ] Choose the local photo storage for development (Phase 3).
 - [ ] The database design says the role catalogue lives in the Group module; topic 10 moved it to `authz`. Update the original document first, then the copy (before Phase 2).
+- [ ] Allowed values: topic 7 says `text` + `CHECK`, the database design says `text` domains. sqlc turns domain columns into `any` unless each domain has an override in `sqlc.yaml`. Choose one, then fix the other document (before Phase 2).
+- [ ] No task creates `usage_events` (app opens and invite views, for the business goals). Choose one.
+- [ ] The database design's entity map leaves out `outbox_deliveries`: it says 34 tables, the introduction says 35. Update the original document first, then the copy.
