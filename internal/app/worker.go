@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/gofiber/fiber/v3"
@@ -21,7 +22,8 @@ import (
 
 const (
 	// workerTimeout leaves time to report back before Lambda ends the batch at
-	// 60 s.
+	// 60 s. The SQS trigger sends at most 5 messages (set in Terraform), so each
+	// handler can use its full 10 s.
 	workerTimeout = 50 * time.Second
 
 	eventsPath = "/internal/events"
@@ -137,18 +139,35 @@ func (w worker) handle(c fiber.Ctx) error {
 	}
 	ctx := c.Context()
 	result := batchResult{Failures: []itemFailure{}} // null would also mean success, but be clear
+	var failed []record
 	for _, r := range b.Records {
-		if ctx.Err() == nil {
-			err := w.run(ctx, r)
-			if err == nil {
-				continue
-			}
-			w.setDelay(ctx, r)
+		if ctx.Err() != nil {
+			w.logNotStarted(ctx, r)
+			failed = append(failed, r)
+		} else if w.run(ctx, r) != nil {
+			failed = append(failed, r)
 		}
-		// Failed, or not reached in time.
-		result.Failures = append(result.Failures, itemFailure{r.MessageID})
 	}
+	// All at once, because the time may be up already.
+	var delays sync.WaitGroup
+	for _, r := range failed {
+		result.Failures = append(result.Failures, itemFailure{r.MessageID})
+		delays.Go(func() { w.setDelay(ctx, r) })
+	}
+	delays.Wait()
 	return c.JSON(result)
+}
+
+// logNotStarted reports a message the batch had no time for. SQS counts it as a
+// try, so without this a job could reach the dead-letter queue unseen.
+func (w worker) logNotStarted(ctx context.Context, r record) {
+	var m message
+	_ = json.Unmarshal([]byte(r.Body), &m) // only for the log line
+	level, text := slog.LevelWarn, "job not started in time, will be retried"
+	if r.tries() >= outbox.MaxTries {
+		level, text = slog.LevelError, "job not started in time on its last try"
+	}
+	w.log.Log(ctx, level, text, "message_id", r.MessageID, "event_id", m.EventID, "handler", m.Handler, "task", m.Task)
 }
 
 // run runs one message. An error means it must be delivered again, and is already

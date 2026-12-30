@@ -411,8 +411,8 @@ From the docs: outbox in the same transaction, SQS, a separate `sangh-worker` La
 | Panic, or a handler this build does not know | Treated as temporary | Runs once the bug is fixed or the deploy is finished |
 | Permanent (bad payload) | Not retried: delivery marked `failed_at` with the error; alert | Retrying can't help and hides bugs |
 | Target already gone | A push for a deleted post does nothing and counts as success | Normal with reordering |
-| Time limits | 10 s per handler, 50 s per batch; messages not reached are reported as failed | Lambda ends the worker at 60 s |
-| Batches | 10 messages per run, partial failure reporting | One bad message doesn't retry nine |
+| Time limits | 10 s per handler, 50 s per batch; messages not reached are logged and reported as failed | Lambda ends the worker at 60 s |
+| Batches | 5 messages per run, partial failure reporting | One bad message doesn't retry the others; 5 × 10 s fits the time limit |
 | Concurrency | At most 5 workers at once, through the SQS trigger's maximum-concurrency setting (see topic 19) | Bursts can't exhaust Neon connections |
 | Large fan-out | Pushes split into child tasks of 500 devices | Pieces retry alone, stay inside the timeout |
 

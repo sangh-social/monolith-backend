@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -31,6 +33,7 @@ var errBoom = errors.New("boom")
 // fakeSQS holds sent messages, and the delay asked for each receipt.
 type fakeSQS struct {
 	sent   []outbox.Message
+	mu     sync.Mutex
 	delays map[string]int
 }
 
@@ -40,6 +43,8 @@ func (q *fakeSQS) Send(_ context.Context, m []outbox.Message) error {
 }
 
 func (q *fakeSQS) Delay(_ context.Context, receipt string, tries int) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
 	q.delays[receipt] = tries
 	return nil
 }
@@ -170,19 +175,24 @@ func TestWorkerOutOfTime(t *testing.T) {
 		Event: "a.slow", Name: "slow",
 		Handler: func(ctx context.Context, _ *db.Tx, _ outbox.Event) error { <-ctx.Done(); return ctx.Err() },
 	})
-	first, second := s.add(t, "a.slow"), s.add(t, "a.slow")
+	first, second, third := s.add(t, "a.slow"), s.add(t, "a.slow"), s.add(t, "a.slow")
 	log := logging.New(s.logs, slog.LevelDebug, "json", version)
 	server := httpx.New(log, clock.System, time.Second)
 	server.Post(eventsPath, worker{jobs: s.jobs, delay: s.queue, log: log}.handle)
 
-	answer := postRecords(t, server, sqsRecord(t, "one", 1, first), sqsRecord(t, "two", 1, second))
-	require.JSONEq(t, `{"batchItemFailures":[{"itemIdentifier":"one"},{"itemIdentifier":"two"}]}`, answer)
+	answer := postRecords(t, server, sqsRecord(t, "one", 1, first), sqsRecord(t, "two", 2, second), sqsRecord(t, "three", outbox.MaxTries, third))
+	require.JSONEq(t, `{"batchItemFailures":[{"itemIdentifier":"one"},{"itemIdentifier":"two"},{"itemIdentifier":"three"}]}`, answer)
 	attempts := func(m outbox.Message) (n int) {
 		require.NoError(t, s.db.QueryRow(t.Context(), "SELECT attempts FROM platform.outbox_deliveries WHERE event_id = $1", m.EventID).Scan(&n))
 		return n
 	}
 	require.Equal(t, 1, attempts(first), "saved although time was up")
 	require.Zero(t, attempts(second), "never started")
+	require.Zero(t, attempts(third))
+	require.Equal(t, map[string]int{"receipt-one": 1, "receipt-two": 2, "receipt-three": outbox.MaxTries}, s.queue.delays)
+	require.Equal(t, 1, strings.Count(s.logs.String(), "job not started in time, will be retried"))
+	require.Equal(t, 1, strings.Count(s.logs.String(), "job not started in time on its last try"))
+	require.Contains(t, s.logs.String(), third.EventID.String())
 }
 
 func TestWorkerSweep(t *testing.T) {
