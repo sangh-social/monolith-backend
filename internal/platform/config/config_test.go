@@ -19,6 +19,8 @@ import (
 
 const examplePath = "../../../.env.example"
 
+const queueURL = "https://sqs.ap-southeast-1.amazonaws.com/1/jobs"
+
 const (
 	localDB  = "postgres://app:hunter2@localhost/sangh"                          //nolint:gosec // fake
 	remoteDB = "postgres://app:hunter2@db.example.com/sangh?sslmode=verify-full" //nolint:gosec // fake
@@ -65,6 +67,7 @@ func TestLoadDefaults(t *testing.T) {
 	require.False(t, c.InternalSecret.IsSet())
 	require.Equal(t, localDB, c.DatabaseURL.Reveal())
 	require.Empty(t, c.Host)
+	require.Empty(t, c.QueueURL, "handlers run in-process")
 	require.Equal(t, uint16(8080), c.Port)
 }
 
@@ -83,8 +86,8 @@ func TestLoadListsEveryProblem(t *testing.T) {
 	t.Logf("printed as:\n%v", err)
 
 	lines := strings.Split(err.Error(), "\n")
-	require.Len(t, lines, 7)
-	for i, prefix := range []string{"LOG_LEVEL: ", "LOG_FORMAT: ", "JWT_KEY: ", "JWT_KEY_PREVIOUS: ", "DATABASE_URL ", "ORIGIN_SECRET ", "INTERNAL_SECRET "} {
+	require.Len(t, lines, 8)
+	for i, prefix := range []string{"LOG_LEVEL: ", "LOG_FORMAT: ", "JWT_KEY: ", "JWT_KEY_PREVIOUS: ", "DATABASE_URL ", "ORIGIN_SECRET ", "INTERNAL_SECRET ", "QUEUE_URL "} {
 		require.True(t, strings.HasPrefix(lines[i], prefix), lines[i])
 	}
 	require.NotContains(t, err.Error(), "hunter2")
@@ -154,7 +157,7 @@ func TestLoadSecretsFromSSM(t *testing.T) {
 			var asked Environment
 			c, err := load(t.Context(), vars, missingFile(t), func(_ context.Context, e Environment) (map[string]string, error) {
 				asked = e
-				return map[string]string{"APP_ENV": "dev", "JWT_KEY": testKey("b"), "ORIGIN_SECRET": headerSecret + "\n", "INTERNAL_SECRET": headerSecret, "DATABASE_URL": remoteDB}, nil
+				return map[string]string{"APP_ENV": "dev", "JWT_KEY": testKey("b"), "ORIGIN_SECRET": headerSecret + "\n", "INTERNAL_SECRET": headerSecret, "DATABASE_URL": remoteDB, "QUEUE_URL": queueURL}, nil
 			})
 			require.NoError(t, err)
 			require.Equal(t, e, asked)
@@ -195,7 +198,7 @@ func TestShortSecretsRefusedWhenDeployed(t *testing.T) {
 	t.Parallel()
 	_, err := load(t.Context(), map[string]string{
 		"APP_ENV": "production", "JWT_KEY": testKey("a"), "ORIGIN_SECRET": headerSecret[1:],
-		"ORIGIN_SECRET_PREVIOUS": headerSecret[1:], "INTERNAL_SECRET": headerSecret[1:], "DATABASE_URL": remoteDB,
+		"ORIGIN_SECRET_PREVIOUS": headerSecret[1:], "INTERNAL_SECRET": headerSecret[1:], "DATABASE_URL": remoteDB, "QUEUE_URL": queueURL,
 	}, missingFile(t), ssmReturns(nil))
 	require.EqualError(t, err, "ORIGIN_SECRET needs at least 32 characters in production\n"+
 		"ORIGIN_SECRET_PREVIOUS needs at least 32 characters in production\n"+

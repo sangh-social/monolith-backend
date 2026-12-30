@@ -19,6 +19,7 @@ const (
 	codeSerialization  = "40001"
 	codeDeadlock       = "40P01"
 	codeUndefinedTable = "42P01"
+	codeLocked         = "55P03"
 	codeTooManyClients = "53300"
 	codeAdminShutdown  = "57P01"
 	codeCrashShutdown  = "57P02"
@@ -72,6 +73,10 @@ func Constraint(err error) string {
 	}
 	return ""
 }
+
+// Locked reports whether err means someone else holds the lock: at once with
+// NOWAIT, otherwise after the lock timeout.
+func Locked(err error) bool { return sqlState(err) == codeLocked }
 
 func isDeadlock(err error) bool {
 	code := sqlState(err)

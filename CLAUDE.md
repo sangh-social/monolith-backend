@@ -10,6 +10,7 @@ Go backend for Sangh, a modular monolith. Work follows `docs/tasks.md`, one task
 
 - `make check`: everything CI runs. It must pass before a commit.
 - `make dev`: runs the API with hot reload on `localhost:8080`; `go run ./cmd/sangh api` runs it once.
+- `make worker`: runs the background worker on `localhost:8081`. Without `QUEUE_URL`, event handlers run inside the API, so it is only needed for the daily sweep: `curl localhost:8081/internal/events -d '{"Records":[{"messageId":"1","body":"{\"task\":\"sweep.daily\"}"}]}'`.
 - `make test`, `make test-unit`, `go test ./cmd/sangh -run TestRunVersion`
 - `make migrate`: brings the local database up to date; `make migrate-new NAME=groups_core` creates the next migration; `go run ./cmd/sangh migrate down` undoes the newest one (dev only).
 - `make gen`: regenerates `internal/<module>/internal/store` after a change to `queries.sql` or a migration.

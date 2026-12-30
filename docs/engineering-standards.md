@@ -254,7 +254,7 @@ Schema change: `idempotency_keys` gains `request_hash`; `status` is dropped.
 | Part | Choice | Why |
 | --- | --- | --- |
 | Outbox events | At-least-once delivery; the handler's database changes commit in the same transaction that marks the event done, so database effects happen once; push and email may rarely repeat | SQS can't deliver exactly once |
-| Parallel workers | `FOR UPDATE SKIP LOCKED` on the outbox row | No event runs twice at the same time |
+| Parallel workers | `FOR UPDATE NOWAIT` on the delivery row. A busy delivery is reported as failed, so SQS keeps its message | One handler never runs twice at the same time, and handlers of one event never wait for each other |
 | Scheduled jobs | Lock group, then proposal, then check it's still open; a repeat run does nothing | EventBridge can fire twice |
 
 ## 9. Authentication and sessions
@@ -387,7 +387,7 @@ From the docs: outbox in the same transaction, SQS, a separate `sangh-worker` La
 
 | Part | Choice | Why | Not chosen |
 | --- | --- | --- | --- |
-| Names | `module.thing.past_verb` (`post.created`, `user.deleted`, `proposal.passed`) | Readable; the publishing module owns them | — |
+| Names | `thing.past_verb` (`post.created`, `user.deleted`, `proposal.passed`) | Readable; the publishing module owns them | — |
 | Payload | Ids plus a version (`{"v":1,"post_id":…}`); handlers load current state | No stale copies, no personal data in the outbox | Full snapshots |
 | Queue | SQS standard with a dead-letter queue | Cheap; order not needed | FIFO |
 | Order | Handlers never rely on order; they check current state | Standard queues and retries reorder | — |
@@ -396,19 +396,22 @@ From the docs: outbox in the same transaction, SQS, a separate `sangh-worker` La
 
 | Part | Choice | Why | Not chosen |
 | --- | --- | --- | --- |
-| Storage | `outbox` stores each event **once**. `outbox_deliveries` (PK `event_id` + `handler`; `attempts`, `last_error`, `done_at`, `failed_at`) records each job's progress | The outbox is a true record of what happened; who reacts is tracked separately | One outbox row per job; one handler run for all jobs |
+| Storage | `outbox` stores each event **once**. `outbox_deliveries` (PK `event_id` + `handler`; `attempts`, `last_error`, `done_at`, `failed_at`) has one row per registered handler, saved with the event | The outbox is a true record of what happened; who reacts is tracked separately | One outbox row per job; one handler run for all jobs |
 | Dispatch | After commit, one SQS message per registered handler: `{event_id, handler}` | Each job retries and fails on its own; a broken push sender doesn't repeat or block photo moves | One message per event |
-| Run once | The handler's database changes and its delivery line commit in one transaction; a repeat message finds the line and skips | Database effects happen once | — |
-| Done | An event is done when every registered handler has a delivery line; the daily sweep resends missing ones | Nothing is lost | — |
-| New subscribers | Registering a handler is enough; events don't change | Maps onto SNS or Kafka later | — |
+| Run once | The handler's database changes and its `done_at` commit in one transaction; a repeat message finds it done and skips | Database effects happen once | — |
+| Calls to outside services | Not inside that transaction (topic 8). A second kind of handler, which calls out first and then marks the delivery done, comes with its first user | A push or email may rarely repeat, but holds no locks | — |
+| Done | An event is done when none of its deliveries is unfinished. The daily sweep resends unfinished ones after 15 minutes, and gives up (`failed_at`, alert) when the event is 7 days old | Nothing is lost, and nothing is resent for ever | — |
+| New subscribers | Registering a handler is enough; it gets events from then on, not older ones | Maps onto SNS or Kafka later | — |
 
 **Retries and failures**
 
 | Part | Choice | Why |
 | --- | --- | --- |
-| Temporary (network, FCM 5xx) | Reported in the batch response; SQS retries with a growing visibility timeout; 5 tries, then the dead-letter queue and an alert | Built-in retry |
-| Permanent (bad payload, target gone for good) | Not retried: delivery marked `failed_at` with the error; alert | Retrying can't help and hides bugs |
+| Temporary (network, FCM 5xx) | Reported in the batch response; SQS retries after 30 s, 2 min, 8 min and 30 min, set by the worker per message; 5 tries, then the dead-letter queue and an alert | Built-in retry |
+| Panic, or a handler this build does not know | Treated as temporary | Runs once the bug is fixed or the deploy is finished |
+| Permanent (bad payload) | Not retried: delivery marked `failed_at` with the error; alert | Retrying can't help and hides bugs |
 | Target already gone | A push for a deleted post does nothing and counts as success | Normal with reordering |
+| Time limits | 10 s per handler, 50 s per batch; messages not reached are reported as failed | Lambda ends the worker at 60 s |
 | Batches | 10 messages per run, partial failure reporting | One bad message doesn't retry nine |
 | Concurrency | At most 5 workers at once, through the SQS trigger's maximum-concurrency setting (see topic 19) | Bursts can't exhaust Neon connections |
 | Large fan-out | Pushes split into child tasks of 500 devices | Pieces retry alone, stay inside the timeout |
@@ -424,9 +427,9 @@ From the docs: outbox in the same transaction, SQS, a separate `sangh-worker` La
 | Repeat-safe | Named `proposal-<id>`; deletes itself after running; early close deletes it | No leftovers |
 | Safety net | Any read or vote on an expired proposal closes it first (docs) | No stale votes |
 
-**Recurring:** daily sweep at 03:00 IST (Scheduler → SQS → worker); warm-up every 5 minutes (directly to the API, skipping the database).
+**Recurring:** daily sweep at 03:00 IST (Scheduler sends `{"task":"sweep.daily"}` → SQS → worker; each module adds a step for its own tables); warm-up every 5 minutes (directly to the API, skipping the database).
 
-**Local and tests:** handlers run in-process right after commit; tests run them synchronously.
+**Local and tests:** with no `QUEUE_URL`, handlers run in-process right after the commit, once; the sweep retries failures. Staging and production refuse to start without it.
 
 ## 13. Rate limiting
 
@@ -513,7 +516,7 @@ Within the budget: CloudWatch free tier (10 custom metrics, 10 alarms, 3 dashboa
 | API latency | p95 > 1 s for 15 min |
 | Dead-letter queue | Any message |
 | Failed jobs | Any permanent job failure |
-| Stuck events | An event undelivered for > 15 min |
+| Stuck events | An event could not be queued (logged at once), or the daily sweep found one undelivered for > 15 min. Nothing checks in between, because that would keep Neon awake |
 | Throttles | Any Lambda throttle |
 | SES health | Bounces > 2% or complaints > 0.05% (AWS pauses at 5% / 0.1%) |
 | Neon usage | 70 CU-hours this month (daily sweep reads Neon's API and writes a metric) |
