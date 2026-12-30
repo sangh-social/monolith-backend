@@ -4,6 +4,7 @@ package app
 
 import (
 	"log/slog"
+	"time"
 
 	"github.com/gofiber/fiber/v3"
 
@@ -13,6 +14,9 @@ import (
 	"github.com/sangh-social/monolith-backend/internal/platform/db"
 	"github.com/sangh-social/monolith-backend/internal/platform/httpx"
 )
+
+// requestTimeout leaves time to answer before Lambda ends the request at 10 s.
+const requestTimeout = 8 * time.Second
 
 type health struct {
 	Status  string `json:"status"`
@@ -30,7 +34,7 @@ type deepHealth struct {
 // API returns the public API. Routes added after RequireOrigin answer only to
 // CloudFront.
 func API(cfg config.Config, log *slog.Logger, version string, database *db.DB) *fiber.App {
-	api := httpx.New(log, clock.System)
+	api := httpx.New(log, clock.System, requestTimeout)
 
 	// Before the origin check, because uptime and warm-up calls skip CloudFront.
 	// It checks nothing, so it never wakes the database.

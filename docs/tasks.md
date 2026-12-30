@@ -62,7 +62,7 @@ What B3 left in place, and what each task must add to it:
 - **Every module:** services open transactions with `db.InTx` and pass the `tx` to `store.New`. The function may run again after a deadlock, so it must change nothing except through `tx`. Turn a refused write into the module's own error with `db.Constraint(err)`. An unreachable database becomes a 503 by itself.
 - **Tests:** `testdb.New(t)` gives a fresh database with the API's permissions.
 - **B5:** add `/internal/health/deep` and its `migration_mismatch` error to the spec, or decide to leave internal routes out of it.
-- **B6, B7:** the first of them creates the `platform` schema. `AfterCommit` functions run before the request is answered, so keep them short.
+- **B6, B7:** the first of them creates the `platform` schema. `AfterCommit` functions run before the request is answered, so keep them short; they must never panic. The worker passes its own timeout to `httpx.New`.
 - **B12:** run `deploy/postgres/roles.sql` on Neon once. `INTERNAL_SECRET` and `DATABASE_URL` (pooled) go under `/sangh/<env>/`; `MIGRATOR_DATABASE_URL` (direct) stays outside it and is passed to `sangh migrate up` with `APP_ENV`. CloudFront must not forward `/internal/*`. The smoke test calls the function URL with `X-Internal-Secret`. Check that Neon's pooler accepts the prepared statements `pgx` uses by default.
 
 B12 may be split: AWS infrastructure first, then the deploy pipeline. Profile photo upload waits for the media module in Phase 3.

@@ -55,7 +55,7 @@ func expected(err error) *apperr.Error {
 		return e
 	}
 	// Here and not in each module, so none can forget it.
-	if db.Unreachable(err) {
+	if db.Unreachable(err) || errors.Is(err, context.DeadlineExceeded) {
 		return apperr.Unavailable("service_unavailable", "Sangh is not available right now. Please try again.")
 	}
 	var fe *fiber.Error

@@ -12,6 +12,8 @@ import (
 const (
 	maxReruns    = 3
 	rerunBackoff = 20 * time.Millisecond // doubles on each rerun
+
+	rollbackTimeout = 2 * time.Second
 )
 
 // Tx is a running transaction. Pass it to a store's New.
@@ -21,7 +23,9 @@ type Tx struct {
 }
 
 // AfterCommit runs f once the transaction has committed, and never if it rolls
-// back. Use it for what a rollback cannot undo, such as sending an email.
+// back. Use it for what a rollback cannot undo, such as sending an email. f must
+// deal with its own failures and never panic: the change is already saved, and an
+// error now would make the client repeat it.
 func (t *Tx) AfterCommit(f func(context.Context)) {
 	t.afterCommit = append(t.afterCommit, f)
 }
@@ -52,18 +56,26 @@ func (d *DB) InTx(ctx context.Context, fn func(tx *Tx) error) error {
 func (d *DB) runTx(ctx context.Context, fn func(tx *Tx) error) error {
 	ptx, err := d.pool.Begin(ctx)
 	if err != nil {
-		return fmt.Errorf("begin transaction: %w", err)
+		return fmt.Errorf("begin transaction: %w", markLost(ctx, err))
 	}
 	// After a commit this does nothing. It must also run when ctx has ended, or
 	// the connection would go back to the pool with a transaction open.
-	defer func() { _ = ptx.Rollback(context.WithoutCancel(ctx)) }()
+	// If the server does not answer in time, pgx closes the connection instead.
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
+		defer cancel()
+		_ = ptx.Rollback(ctx)
+	}()
 
 	tx := &Tx{Tx: ptx}
 	if err := fn(tx); err != nil {
+		if ptx.Conn().IsClosed() {
+			return markLost(ctx, err)
+		}
 		return err
 	}
 	if err := ptx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit transaction: %w", err)
+		return fmt.Errorf("commit transaction: %w", markLost(ctx, err))
 	}
 	// The change is saved, so these run even if the client has gone.
 	for _, f := range tx.afterCommit {

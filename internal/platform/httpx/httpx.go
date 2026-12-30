@@ -36,9 +36,10 @@ const (
 )
 
 // New returns a Fiber app that gives every request an id, turns errors and
-// panics into the API's error response, and logs one line per request.
-func New(log *slog.Logger, now clock.Clock) *fiber.App {
-	o := observer{log: log, now: now}
+// panics into the API's error response, and logs one line per request. A request's
+// context ends after timeout, so waiting for the database cannot outlast it.
+func New(log *slog.Logger, now clock.Clock, timeout time.Duration) *fiber.App {
+	o := observer{log: log, now: now, timeout: timeout}
 	app := fiber.New(fiber.Config{
 		AppName:              "sangh",
 		BodyLimit:            bodyLimit,
@@ -80,8 +81,9 @@ func Serve(ctx context.Context, app *fiber.App, ln net.Listener, log *slog.Logge
 }
 
 type observer struct {
-	log *slog.Logger
-	now clock.Clock
+	log     *slog.Logger
+	now     clock.Clock
+	timeout time.Duration
 }
 
 // handle wraps every other handler. It answers errors itself, so the log line
@@ -95,6 +97,9 @@ func (o observer) handle(c fiber.Ctx) error {
 	}
 	start := o.now()
 	begin(c)
+	ctx, cancel := context.WithTimeout(c.Context(), o.timeout)
+	defer cancel()
+	c.SetContext(ctx)
 	if err := safely(c.Next); err != nil {
 		// respond is guarded too: a panic outside safely stops the whole program.
 		failed := safely(func() error { return o.respond(c, err) })

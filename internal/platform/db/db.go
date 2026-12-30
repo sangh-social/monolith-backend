@@ -19,8 +19,14 @@ import (
 // one request at a time; the second is for work started inside that request.
 const PoolSize = 2
 
-// connectTimeout leaves time to answer before the API's own 10 s limit.
-const connectTimeout = 5 * time.Second
+const (
+	// connectTimeout is for each address the host name has, not for all of them;
+	// the request's own deadline limits the total.
+	connectTimeout = 5 * time.Second
+	// pingTimeout limits the check of a connection that has been idle. One that
+	// died while Lambda was frozen never answers, and is then replaced.
+	pingTimeout = time.Second
+)
 
 // DB is the shared connection pool. It satisfies the DBTX interface that sqlc
 // generates; use InTx for anything that writes more than one row.
@@ -38,6 +44,7 @@ func Open(ctx context.Context, address string, poolSize int32) (*DB, error) {
 	}
 	cfg.MaxConns = poolSize
 	cfg.ConnConfig.ConnectTimeout = connectTimeout
+	cfg.PingTimeout = pingTimeout
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, err
@@ -50,15 +57,32 @@ func (d *DB) Close() { d.pool.Close() }
 
 // Exec runs a statement that returns no rows.
 func (d *DB) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-	return d.pool.Exec(ctx, sql, args...)
+	tag, err := d.pool.Exec(ctx, sql, args...)
+	return tag, markLost(ctx, err)
 }
 
 // Query runs a statement that returns rows.
 func (d *DB) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	return d.pool.Query(ctx, sql, args...)
+	r, err := d.pool.Query(ctx, sql, args...)
+	return rows{r, ctx}, markLost(ctx, err)
 }
 
 // QueryRow runs a statement that returns at most one row.
 func (d *DB) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	return d.pool.QueryRow(ctx, sql, args...)
+	return row{d.pool.QueryRow(ctx, sql, args...), ctx}
 }
+
+// rows and row report a lost connection while results are being read.
+type rows struct {
+	pgx.Rows
+	ctx context.Context
+}
+
+func (r rows) Err() error { return markLost(r.ctx, r.Rows.Err()) }
+
+type row struct {
+	pgx.Row
+	ctx context.Context
+}
+
+func (r row) Scan(dest ...any) error { return markLost(r.ctx, r.Row.Scan(dest...)) }

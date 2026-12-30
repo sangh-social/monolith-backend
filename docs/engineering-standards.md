@@ -83,7 +83,7 @@ Two kinds of error: **expected** (the client's problem or a business rule: bad i
 | Conflict | 409 | `handle_taken`, `seat_taken`, `proposal_open` |
 | Unprocessable | 422 | `handover_required`, `handle_change_too_soon` |
 | RateLimited | 429 | `rate_limited`, with `Retry-After` |
-| Unavailable | 503 | `service_unavailable` when the database can't be reached, with `Retry-After` |
+| Unavailable | 503 | `service_unavailable` when the database can't be reached or the request runs out of time, with `Retry-After` |
 | Internal | 500 | `internal`: anything else |
 
 - **Wrap, don't log:** unexpected errors are wrapped with context and returned; they are logged once at the edge (topic 3).
@@ -180,7 +180,8 @@ internal/group/
 | First connection | On the first query, never at startup | Starting up and `/healthz` must not wake Neon | Checking the database at startup |
 | Pool size | 2 connections per Lambda instance | One request at a time per instance; the second covers work started inside it | Large pools |
 | Pooler limits | No session features: no LISTEN/NOTIFY, no session advisory locks, no `SET`; row locks inside a transaction are fine | The pooler reassigns the connection after each transaction | — |
-| Timeouts | `statement_timeout` 5 s, `lock_timeout` 3 s, `idle_in_transaction_session_timeout` 10 s, set on `sangh_app`; `sangh_migrator` has only the `lock_timeout`, because building an index can be slow | Slow queries and stuck locks fail fast instead of piling up | No timeouts |
+| Request deadline | 8 s in the API, then 503; checking an idle connection gets 1 s, a rollback 2 s | A connection that died silently must not hold the request until Lambda ends it at 10 s | Relying on `statement_timeout`, which a dead connection never triggers |
+| Timeouts | `statement_timeout` 5 s, `lock_timeout` 3 s, `idle_in_transaction_session_timeout` 10 s, set on `sangh_app`; `sangh_migrator` has only the `lock_timeout`, because building an index can be slow. Migrations take a session lock, so two deploys at once take turns | Slow queries and stuck locks fail fast instead of piling up | No timeouts |
 
 **Writing queries**
 
@@ -528,7 +529,7 @@ Already covered elsewhere: tokens and sessions (9), authorization (10), validati
 
 | Part | Choice | Why | Not chosen |
 | --- | --- | --- | --- |
-| API entry | Only through CloudFront; the function URL rejects requests without the origin secret in `X-Origin-Secret`, except `/healthz` and `/internal/*`; `ORIGIN_SECRET_PREVIOUS` is also accepted during rotation. `CloudFront-Viewer-Address` is believed only after this check | No bypassing CloudFront | CloudFront OAC with IAM auth (POST/PUT clients must send a body SHA-256 header) |
+| API entry | Only through CloudFront; the function URL rejects requests without the origin secret in `X-Origin-Secret`, except `/healthz` and `/internal/health/deep`; `ORIGIN_SECRET_PREVIOUS` is also accepted during rotation. `CloudFront-Viewer-Address` is believed only after this check | No bypassing CloudFront | CloudFront OAC with IAM auth (POST/PUT clients must send a body SHA-256 header) |
 | Internal routes | `/internal/health/deep` needs its own secret in `X-Internal-Secret`. Without it, or with an `X-Origin-Secret` header (so through CloudFront), the answer is 404. No secret set means nobody gets in | The smoke test runs on GitHub, outside AWS, and calls the function URL | The origin secret: CloudFront adds it to every outside request |
 | Worker | No public address; invoked only by SQS and Scheduler | — | — |
 | TLS | TLS 1.2+ at CloudFront; HSTS on web pages | Standard | — |

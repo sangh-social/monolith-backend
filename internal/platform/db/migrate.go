@@ -5,14 +5,19 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
+	"github.com/pressly/goose/v3/lock"
 
 	"github.com/sangh-social/monolith-backend/migrations"
 )
+
+// lockAttempts is how often, once a second, a migration asks for its turn.
+const lockAttempts = 300
 
 // Migrator runs the migrations built into the program. It signs in as
 // sangh_migrator, the only user that may change the schema.
@@ -24,6 +29,16 @@ type Migrator struct {
 
 // NewMigrator prepares the migrations; it does not connect yet.
 func NewMigrator(address string, log *slog.Logger) (*Migrator, error) {
+	return newMigrator(address, migrations.FS, log)
+}
+
+func newMigrator(address string, files fs.FS, log *slog.Logger) (*Migrator, error) {
+	// Two deploys at once take turns. The lock belongs to the session, which is
+	// why migrations need the direct address and not the pooled one.
+	locker, err := lock.NewPostgresSessionLocker(lock.WithLockTimeout(1, lockAttempts))
+	if err != nil {
+		return nil, fmt.Errorf("migration lock: %w", err)
+	}
 	cfg, err := pgx.ParseConfig(address)
 	if err != nil {
 		// Its text can quote the address, which holds a password.
@@ -31,7 +46,7 @@ func NewMigrator(address string, log *slog.Logger) (*Migrator, error) {
 	}
 	cfg.ConnectTimeout = connectTimeout
 	conn := stdlib.OpenDB(*cfg)
-	provider, err := goose.NewProvider(goose.DialectPostgres, conn, migrations.FS)
+	provider, err := goose.NewProvider(goose.DialectPostgres, conn, files, goose.WithSessionLocker(locker))
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("read migrations: %w", err), conn.Close())
 	}
@@ -48,6 +63,13 @@ func (m *Migrator) Up(ctx context.Context) error {
 		m.logResult(ctx, r)
 	}
 	if err != nil {
+		// These stay applied although a later one failed.
+		var partial *goose.PartialError
+		if errors.As(err, &partial) {
+			for _, r := range partial.Applied {
+				m.logResult(ctx, r)
+			}
+		}
 		return fmt.Errorf("migrate up: %w", err)
 	}
 	if len(results) == 0 {
