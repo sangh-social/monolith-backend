@@ -30,7 +30,7 @@ The `draft` branch holds the first version of the backend, written before the st
 | [x] | **B3 Errors and HTTP server** | `apperr` kinds, error response with request id, middleware, `/healthz`, clean shutdown | 3, 4, 11, 15 | `/healthz` answers locally; a panic gives a 500 with a request id that finds its log line |
 | [x] | **B4 Database** | pgx pool, `InTx` with deadlock retry, `sangh migrate`, one schema per module, named constraints, database users, sqlc, test database setup, `GET /internal/health/deep` (database reachable, migration version matches the build; not reachable from outside) | 7, 8, 14, 15 | Migrations run up, down, up; the app user cannot delete user content |
 | [ ] | **B5 API spec and validation** | In `api-spec`: remove `/v1`, add `nonce`, `POST /me/deletion`, `GET /app-config`, flat responses, `oasdiff`, Dart client check. In the backend: `make spec`, generated types, request validation, minimum app version check (426), `operation` in the request log line. See the notes from B3 | 5, 11 | A bad request lists every bad field; tests check responses against the spec |
-| [ ] | **B6 Outbox and worker** | `sangh worker`, `POST /internal/events`, `outbox`, `outbox_deliveries`, many handlers per event, in-process and SQS queues, retries, daily sweep | 8, 12 | One failing handler neither blocks nor repeats another; lost events are resent |
+| [x] | **B6 Outbox and worker** | `sangh worker`, `POST /internal/events`, `outbox`, `outbox_deliveries`, many handlers per event, in-process and SQS queues, retries, daily sweep | 8, 12 | One failing handler neither blocks nor repeats another; lost events are resent |
 | [ ] | **B7 Rate limits and idempotency** | Named limit rules, write-limit middleware, `idempotency.Run`, caller's IP passed to the services | 8, 13 | Tests with simultaneous duplicate requests create one thing |
 
 ### Backend accounts
@@ -64,6 +64,14 @@ What B3 left in place, and what each task must add to it:
 - **B5:** add `/internal/health/deep` and its `migration_mismatch` error to the spec, or decide to leave internal routes out of it.
 - **B6, B7:** the first of them creates the `platform` schema. `AfterCommit` functions run before the request is answered, so keep them short; they must never panic. The worker passes its own timeout to `httpx.New`.
 - **B12:** run `deploy/postgres/roles.sql` on Neon once. `INTERNAL_SECRET` and `DATABASE_URL` (pooled) go under `/sangh/<env>/`; `MIGRATOR_DATABASE_URL` (direct) stays outside it and is passed to `sangh migrate up` with `APP_ENV`. CloudFront must not forward `/internal/*`. The smoke test calls the function URL with `X-Internal-Secret`. Check that Neon's pooler accepts the prepared statements `pgx` uses by default.
+
+**Notes from B6 for later tasks**
+
+- **The first module that publishes an event:** build the `Outbox` in `app.API` too, with the same handlers registered as in `app.Worker`, because the API saves one delivery per handler it knows. Publish with `jobs.Add(ctx, tx, …)` inside `db.InTx`. List a module's handlers as `outbox.Subscription`s in its `events.go`.
+- **Handlers:** change nothing except through `tx`, return `nil` when the target is gone, and use `outbox.Permanent` only when trying again cannot help. Renaming a handler strands its unfinished deliveries until the sweep gives them up.
+- **B7, B8, B9:** add a step to `sweepSteps` in `internal/app/worker.go`: idempotency keys and rate-limit counters after 24 hours (B7), expired sessions after 7 days (B8), login codes after 7 days (B9). Delete in pages, to stay under the 5 s statement limit. The `platform` schema exists.
+- **B11:** revoking the Apple token calls Apple, which must not happen inside the transaction. Add the second kind of handler (topic 12) for it.
+- **B12:** on the worker function set `AWS_LWA_PASS_THROUGH_PATH=/internal/events`, `AWS_LWA_READINESS_CHECK_PATH=/healthz` and `AWS_LWA_ERROR_STATUS_CODES=500-599`; without the last one a 500 may count as success, and SQS then deletes the whole batch. The SQS trigger needs `ReportBatchItemFailures` and batches of at most 5; the queue needs `maxReceiveCount` 5 (`outbox.MaxTries`) and a visibility timeout of 6 minutes. Set `QUEUE_URL` on both functions. Both need `sqs:SendMessage`; the worker also needs `sqs:ChangeMessageVisibility`. Check on staging that the retry delays are kept. Alarm on the log lines `job failed for good`, `job given up after 7 days`, `job not started in time on its last try`, `event not queued` and `unreadable message dropped`.
 
 B12 may be split: AWS infrastructure first, then the deploy pipeline. Profile photo upload waits for the media module in Phase 3.
 
@@ -101,3 +109,6 @@ Split into tasks when the phase before is nearly finished, so the list uses what
 - [ ] Allowed values: topic 7 says `text` + `CHECK`, the database design says `text` domains. sqlc turns domain columns into `any` unless each domain has an override in `sqlc.yaml`. Choose one, then fix the other document (before Phase 2).
 - [ ] No task creates `usage_events` (app opens and invite views, for the business goals). Choose one.
 - [ ] The database design's entity map leaves out `outbox_deliveries`: it says 34 tables, the introduction says 35. Update the original document first, then the copy.
+- [ ] The system design says the API creates the schedule that closes a vote; topic 12 says the `proposal.opened` handler does. Update the original document first, then the copy (before Phase 4).
+- [ ] `decisions.md` still names ElasticMQ for local work and `/internal/tick` for schedules; topic 12 uses in-process handlers and Scheduler → SQS. Update the original document first, then the copy.
+- [ ] The system design's data model lists attempts and done time on `outbox`; they are on `outbox_deliveries`. Update the original document first, then the copy.

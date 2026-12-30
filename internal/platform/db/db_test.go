@@ -109,6 +109,7 @@ func TestAppPermissions(t *testing.T) {
 		"create a table":      "CREATE TABLE authn.extra (id int)",
 		"create in public":    "CREATE TABLE public.extra (id int)",
 		"create a schema":     "CREATE SCHEMA extra",
+		"change an event":     "UPDATE platform.outbox SET event = 'x'",
 		"rewrite the version": "UPDATE public.goose_db_version SET version_id = 99",
 	} {
 		_, err := d.Exec(t.Context(), sql)
@@ -122,7 +123,10 @@ func TestAppPermissions(t *testing.T) {
 		SELECT schemaname || '.' || tablename FROM pg_tables
 		WHERE schemaname NOT IN ('pg_catalog', 'information_schema')
 		  AND has_table_privilege('sangh_app', format('%I.%I', schemaname, tablename), 'DELETE')`)
-	require.ElementsMatch(t, []string{"authn.login_codes", "authn.sessions", "authn.devices"}, deletable)
+	require.ElementsMatch(t, []string{
+		"authn.login_codes", "authn.sessions", "authn.devices",
+		"platform.outbox", "platform.outbox_deliveries",
+	}, deletable)
 }
 
 func TestAppTimeouts(t *testing.T) {

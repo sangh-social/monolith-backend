@@ -11,6 +11,7 @@ make setup   # git hooks, modules and .env, once
 make up      # start Postgres on localhost:5432
 make migrate # create the tables; run it again after pulling new migrations
 make dev     # run the API on localhost:8080, restarted on every change
+make worker  # run the background worker on localhost:8081, when you need it
 make check   # everything CI runs
 ```
 

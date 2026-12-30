@@ -32,7 +32,7 @@ ROLES = docker compose exec -T -e MIGRATOR_PASSWORD=sangh_migrator -e APP_PASSWO
         psql -q -U sangh -d sangh < deploy/postgres/roles.sql
 
 .DEFAULT_GOAL := help
-.PHONY: help setup keys up down dev migrate migrate-new gen gen-check fmt lint tidy-check test-db test test-unit \
+.PHONY: help setup keys up down dev migrate migrate-new gen gen-check worker fmt lint tidy-check test-db test test-unit \
         vuln secrets secrets-staged check
 
 help: ## List the commands
@@ -71,6 +71,9 @@ gen-check: ## Check that the generated code is up to date
 
 dev: | $(CACHE) ## Run the API and restart it when the code changes
 	go tool air
+
+worker: ## Run the worker on localhost:8081, beside the API
+	PORT=8081 go run ./cmd/sangh worker
 
 fmt: | $(CACHE) ## Format the code
 	$(GOLANGCI) fmt

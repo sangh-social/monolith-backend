@@ -50,6 +50,10 @@ type Config struct {
 
 	// InternalSecret opens the internal routes. Unset keeps them closed.
 	InternalSecret Secret `env:"INTERNAL_SECRET"`
+
+	// QueueURL is the SQS queue that starts the worker. Unset runs event handlers
+	// in this process, right after the commit.
+	QueueURL string `env:"QUEUE_URL"`
 }
 
 // Migrate holds the settings of `sangh migrate`. They are separate so that the
@@ -242,6 +246,10 @@ func (c Config) unsafe() []error {
 	}
 	if len(c.InternalSecret.Reveal()) < minSecret {
 		errs = append(errs, fmt.Errorf("INTERNAL_SECRET needs at least %d characters in %s", minSecret, c.Env))
+	}
+	// In-process, a failed job would wait for the daily sweep.
+	if u, err := url.Parse(c.QueueURL); err != nil || u.Scheme != "https" || u.Host == "" {
+		errs = append(errs, fmt.Errorf("QUEUE_URL needs an https:// address in %s", c.Env))
 	}
 	if c.JWTKey.isExample() {
 		errs = append(errs, fmt.Errorf("JWT_KEY is the public example key, refused in %s", c.Env))
