@@ -1,12 +1,14 @@
 package httpx
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/gofiber/fiber/v3"
@@ -189,16 +191,22 @@ func TestValidateUnusableBody(t *testing.T) {
 	}
 }
 
+// A body full of unknown fields must be refused quickly: going through all of them
+// for each one took minutes at this size.
 func TestValidateLimitsTheList(t *testing.T) {
 	t.Parallel()
 	many := map[string]int{}
-	for i := range 500 {
+	for i := range 60_000 {
 		many["k"+strconv.Itoa(i)] = i
 	}
 	body, err := json.Marshal(many)
 	require.NoError(t, err)
-	res := newValidated(t).put(t, "/things/"+goodID, "application/json", string(body), nil)
-	require.Len(t, reasons(t, res), maxFields)
+	s := newValidated(t)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/things/"+goodID, bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	httpRes, err := s.Test(req, fiber.TestConfig{Timeout: 15 * time.Second})
+	require.NoError(t, err)
+	require.Len(t, reasons(t, read(t, httpRes)), maxFields)
 }
 
 func TestValidateUnknownRoute(t *testing.T) {

@@ -3,8 +3,10 @@ package httpx
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/mail"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -134,8 +136,9 @@ func invalid(err error) error {
 // problems collects what is wrong with one request.
 type problems struct {
 	fields  []badField
-	seen    map[string]bool
-	message string // set when the whole body is unusable
+	seen    map[string]bool // fields already in the list
+	listed  map[string]bool // objects whose unknown fields are in the list
+	message string          // set when the whole body is unusable
 }
 
 // add walks the tree of errors. param is the parameter it is about, if any.
@@ -183,16 +186,7 @@ func (p *problems) addSchema(e *openapi3.SchemaError, param string) {
 		name = param
 	}
 	if e.SchemaField == "properties" {
-		// The library leaves out which field is unknown.
-		values, _ := e.Value.(map[string]any)
-		for k := range values {
-			if e.Schema.Properties[k] == nil {
-				if name != "" {
-					k = name + "." + k
-				}
-				p.field(k[:min(len(k), maxFieldName)], "is not a known field")
-			}
-		}
+		p.unknown(e, name)
 		return
 	}
 	if e.SchemaField == "maxLength" && fits(e) {
@@ -202,6 +196,29 @@ func (p *problems) addSchema(e *openapi3.SchemaError, param string) {
 		name = "body"
 	}
 	p.field(name, reason(e))
+}
+
+// unknown lists the fields of one object that the spec does not have. The library
+// reports each one separately, without its name, so one report covers them all:
+// going through the object for every report would let a large body stall the server.
+func (p *problems) unknown(e *openapi3.SchemaError, object string) {
+	if p.listed[object] {
+		return
+	}
+	if p.listed == nil {
+		p.listed = map[string]bool{}
+	}
+	p.listed[object] = true
+	values, _ := e.Value.(map[string]any)
+	for _, k := range slices.Sorted(maps.Keys(values)) {
+		if e.Schema.Properties[k] != nil {
+			continue
+		}
+		if object != "" {
+			k = object + "." + k
+		}
+		p.field(k[:min(len(k), maxFieldName)], "is not a known field")
+	}
 }
 
 func (p *problems) field(name, reason string) {
