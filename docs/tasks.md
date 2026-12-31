@@ -51,7 +51,7 @@ What B3 left in place, and what each task must add to it:
 - **B4:** a database that cannot be reached is `apperr.Unavailable("service_unavailable", …)`, which also sends `Retry-After`. Close the pool after `httpx.Serve` returns, so running requests can finish. `/internal/health/deep` must refuse calls from outside even when they carry the origin secret.
 - **B5:** the spec's `Error` needs `request_id` (required) and `details` always present, `null` when empty. Serve `/healthz` through the generated types, still before `RequireOrigin` in `internal/app/app.go`. Validation runs after `RequireOrigin`. Error text from the validator must not reach the client unless it is safe to show. Add 426 as a new `apperr` kind.
 - **B6:** the worker reuses `httpx.New` and `httpx.Serve`, without `RequireOrigin` because it has no public address. Save `logging.RequestID(ctx)` with each outbox event, and put it back with `logging.WithRequestID` when the event runs.
-- **B9, B10:** `clientIP` in `httpx/origin.go` is the only place that reads the address header. Services get the address from `caller.IP(ctx)`.
+- **B9, B10:** `clientIP` in `httpx/origin.go` is the only place that reads the address header. Services get the address from `caller.IP(ctx)`; it is missing if CloudFront does not forward the header, and `HitIP` then fails with a 500 instead of counting everyone together.
 - **B8:** after checking the session, call `c.SetContext(caller.WithUser(…))`; the write limit then applies, and `user_id` appears in every log line of the request.
 - **A1 to A3:** `HOST=127.0.0.1` in `.env` keeps the API on your machine. For a real phone, use `adb reverse tcp:8080 tcp:8080` over USB, or empty `HOST` on a network you trust.
 - **B12:** leave `HOST` unset on Lambda. CloudFront adds `X-Origin-Secret` to every request and forwards `CloudFront-Viewer-Address`, `X-App-Version` and `X-Platform`. The Lambda Web Adapter uses `PORT` and checks `/healthz`. The warm-up call is `GET /healthz`. Set `version` with `-ldflags "-X main.version=…"`. Requests by status class and latency are counted from `httpx`.
@@ -82,7 +82,7 @@ What B3 left in place, and what each task must add to it:
 - **B8:** the user must be in the context before `httpx.LimitWrites` runs in `internal/app/app.go`. `/auth/refresh` has no limit: it has no user, and a limit per address could block many phones behind one carrier. Consider one per session.
 - **B9, B10:** call `limiter.Hit` or `HitIP` before the main transaction, never inside it. The rules are ready in `ratelimit/rules.go`. The key for an email is its HMAC, never the address.
 - **Every new limit:** add its rule to `ratelimit.Rules` with the feature. Search, invites and proposals are not there yet.
-- **The first create endpoint (Phase 2):** mark the `Idempotency-Key` header required in the spec, 1 to 64 characters, and list the 400, 409 and 422 answers. Wrap the create in `idempotency.Run`, first in the transaction. Give `idempotency.Hash` the path parameters as well as the body.
+- **The first create endpoint (Phase 2):** mark the `Idempotency-Key` header required in the spec, 1 to 64 characters, and list the 400, 409 and 422 answers. Check permission through `authz` before `idempotency.Run`, because a repeat skips the create and the user may have lost access. Then wrap the create in `Run`, first in the transaction. Give `idempotency.Hash` the path parameters as well as the body.
 
 B12 may be split: AWS infrastructure first, then the deploy pipeline. Profile photo upload waits for the media module in Phase 3.
 

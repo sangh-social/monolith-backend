@@ -261,8 +261,12 @@ func TestRequireOrigin(t *testing.T) {
 			s.Use(RequireOrigin(tc.secrets...))
 			s.Get("/", func(c fiber.Ctx) error {
 				ip, ok := caller.IP(c.Context())
-				require.True(t, ok)
-				require.Equal(t, tc.ip, ip.String(), "services see the same address")
+				if tc.address == "nonsense" {
+					require.False(t, ok, "or everyone would share the proxy's address")
+				} else {
+					require.True(t, ok)
+					require.Equal(t, tc.ip, ip.String(), "services see the same address")
+				}
 				return c.SendStatus(http.StatusNoContent)
 			})
 			res := s.do(t, http.MethodGet, "/", map[string]string{

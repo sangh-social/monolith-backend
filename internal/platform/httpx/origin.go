@@ -2,8 +2,8 @@ package httpx
 
 import (
 	"crypto/subtle"
-	"net"
 	"net/netip"
+	"strings"
 
 	"github.com/gofiber/fiber/v3"
 
@@ -49,26 +49,45 @@ func RequireOrigin(secrets ...string) fiber.Handler {
 	}
 }
 
+// keepIP leaves the address out if CloudFront did not send a readable one. The
+// fallback would be our own proxy's address, and every user would share its limit.
 func keepIP(c fiber.Ctx) {
-	if ip, err := netip.ParseAddr(clientIP(c)); err == nil {
+	ip, ok := viewerIP(c)
+	if !ok && !fromCloudFront(c) {
+		var err error
+		ip, err = netip.ParseAddr(c.IP())
+		ok = err == nil
+	}
+	if ok {
 		c.SetContext(caller.WithIP(c.Context(), ip))
 	}
 }
 
-// clientIP returns the caller's address. The CloudFront header is believed only
-// after the origin check; otherwise anyone could send it.
+// clientIP returns the caller's address for the log line, or the nearest one known.
 func clientIP(c fiber.Ctx) string {
-	if ok, _ := c.Locals(viaCloudFront{}).(bool); ok {
-		// "203.0.113.7:4711"; IPv6 has no brackets: "2001:db8::1:4711".
-		addr := c.Get(headerViewerAddress)
-		for i := len(addr) - 1; i >= 0; i-- {
-			if addr[i] == ':' {
-				if ip := net.ParseIP(addr[:i]); ip != nil {
-					return ip.String()
-				}
-				break
-			}
-		}
+	if ip, ok := viewerIP(c); ok {
+		return ip.String()
 	}
 	return c.IP()
+}
+
+// viewerIP reads the address CloudFront saw. The header is believed only after the
+// origin check; otherwise anyone could send it.
+func viewerIP(c fiber.Ctx) (netip.Addr, bool) {
+	if !fromCloudFront(c) {
+		return netip.Addr{}, false
+	}
+	// "203.0.113.7:4711"; IPv6 has no brackets: "2001:db8::1:4711".
+	addr := c.Get(headerViewerAddress)
+	port := strings.LastIndexByte(addr, ':')
+	if port < 0 {
+		return netip.Addr{}, false
+	}
+	ip, err := netip.ParseAddr(addr[:port])
+	return ip.Unmap(), err == nil
+}
+
+func fromCloudFront(c fiber.Ctx) bool {
+	ok, _ := c.Locals(viaCloudFront{}).(bool)
+	return ok
 }

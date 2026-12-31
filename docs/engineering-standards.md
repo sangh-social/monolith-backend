@@ -243,7 +243,7 @@ This enforces the soft-delete rule in the database: a bug cannot hard-delete use
 | What's saved | The Service result as JSON, not the HTTP response | Services stay HTTP-free |
 | Reused key, different request | A hash of the operation, path parameters and body is stored; a mismatch gives 422 `idempotency_key_reused` | Catches client bugs |
 | Failures | Not saved (rolled back); a retry runs again | Nothing changed, so rerunning is safe |
-| Rules | Scoped per user; 1–64 characters (the app sends a UUID); missing gives 400 `idempotency_key_required`, sent by request validation because the spec marks the header required; kept 24 h, removed by the sweep | Matches the docs |
+| Rules | Scoped per user; 1–64 printable ASCII characters (the app sends a UUID); missing gives 400 `idempotency_key_required`, sent by request validation because the spec marks the header required; kept 24 h, removed by the sweep | Matches the docs |
 | Scope | Create endpoints only; votes, joins and settings edits are naturally repeatable | — |
 | Code | `idempotency.Run(ctx, tx, user, key, requestHash, fn)` in `platform` | One-line wrap per endpoint |
 

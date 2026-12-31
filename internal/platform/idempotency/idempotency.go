@@ -21,12 +21,14 @@ import (
 
 // A missing key is refused by the request validation in httpx.
 var (
+	ErrBadKey     = apperr.Invalid("invalid_input", "The Idempotency-Key must be 1 to 64 printable ASCII characters.")
 	ErrKeyReused  = apperr.Unprocessable("idempotency_key_reused", "This Idempotency-Key was used for a different request.")
 	ErrInProgress = apperr.Conflict("request_in_progress", "The first request is still running. Try again shortly.")
 )
 
 const (
-	keep = 24 * time.Hour
+	keep   = 24 * time.Hour
+	maxKey = 64
 	// sweepPage keeps each statement well under the 5 s limit.
 	sweepPage = 1000
 )
@@ -47,11 +49,17 @@ func Hash(operation string, input ...any) ([]byte, error) {
 // result. A duplicate that arrives while fn runs waits for it. If fn fails, the
 // transaction must roll back, so nothing is saved and a retry runs again.
 //
+// Check permission before calling it, never only in fn: a repeat skips fn, and the
+// user may have lost access since the first request.
+//
 // Call it first in the transaction, before any lock. That is safe although the
 // group row normally comes first, because only repeats of one request want the
 // same key. T is saved as JSON, so it must survive being written and read back.
 func Run[T any](ctx context.Context, tx *db.Tx, user uuid.UUID, key string, requestHash []byte, fn func() (T, error)) (T, error) {
 	var none T
+	if !validKey(key) {
+		return none, ErrBadKey
+	}
 	q := store.New(tx)
 	claimed, err := q.Claim(ctx, store.ClaimParams{UserID: user, Key: key, RequestHash: requestHash})
 	switch {
@@ -75,6 +83,17 @@ func Run[T any](ctx context.Context, tx *db.Tx, user uuid.UUID, key string, requ
 		return none, fmt.Errorf("save idempotent result: %w", err)
 	}
 	return result, nil
+}
+
+// validKey is stricter than the request validation, which counts characters after
+// combining accents. Postgres would refuse such a key with an error that looks ours.
+func validKey(key string) bool {
+	for i := range len(key) {
+		if key[i] < ' ' || key[i] > '~' {
+			return false
+		}
+	}
+	return key != "" && len(key) <= maxKey
 }
 
 func saved[T any](ctx context.Context, q *store.Queries, user uuid.UUID, key string, requestHash []byte) (T, error) {

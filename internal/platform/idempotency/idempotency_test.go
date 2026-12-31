@@ -161,12 +161,12 @@ func TestWaitingTooLong(t *testing.T) {
 	require.Equal(t, 1, f.things(t))
 }
 
-func TestKeyLength(t *testing.T) {
+func TestKey(t *testing.T) {
 	t.Parallel()
 	f := setup(t)
-	for _, key := range []string{"", strings.Repeat("k", 65)} {
+	for _, key := range []string{"", strings.Repeat("k", 65), strings.Repeat("e\u0301", 32), "\xff", "a\x00"} {
 		_, err := f.create(t, f.user, key, "tea", nil)
-		require.Equal(t, "ck_idempotency_keys_key", db.Constraint(err))
+		require.ErrorIs(t, err, ErrBadKey, "%q", key)
 	}
 	_, err := f.create(t, f.user, strings.Repeat("k", 64), "tea", nil)
 	require.NoError(t, err)
