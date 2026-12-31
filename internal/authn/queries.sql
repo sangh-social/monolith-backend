@@ -107,3 +107,7 @@ RETURNING *;
 SELECT provider, verified_email FROM authn.auth_identities
 WHERE user_id = @user_id
 ORDER BY created_at, id;
+
+-- name: CancelLoginCodes :exec
+UPDATE authn.login_codes SET used_at = @now::timestamptz
+WHERE email_hash = @email_hash AND used_at IS NULL;

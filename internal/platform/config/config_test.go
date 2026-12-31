@@ -97,7 +97,9 @@ func TestLoadEmailSettings(t *testing.T) {
 	for name, tc := range map[string]struct{ from, email, code, want string }{
 		"with a name":   {"Sangh <login@example.com>", "review@example.com", "012345", ""},
 		"unset":         {"", "", "", ""},
-		"bad addresses": {"login", "review", "012345", "MAIL_FROM is not an email address\nREVIEW_ACCOUNT_EMAIL is not an email address"},
+		"bad addresses": {"login", "review", "012345", "MAIL_FROM is not an email address\nREVIEW_ACCOUNT_EMAIL is not a plain email address, such as review@example.com"},
+		"review name":   {"", "Review <review@example.com>", "012345", "REVIEW_ACCOUNT_EMAIL is not a plain email address, such as review@example.com"},
+		"review host":   {"", "review@localhost", "012345", "REVIEW_ACCOUNT_EMAIL is not a plain email address, such as review@example.com"},
 		"no code":       {"", "review@example.com", "", "REVIEW_ACCOUNT_EMAIL and REVIEW_ACCOUNT_CODE must be set together"},
 		"no email":      {"", "", "012345", "REVIEW_ACCOUNT_EMAIL and REVIEW_ACCOUNT_CODE must be set together"},
 		"long code":     {"", "review@example.com", "0123456", "REVIEW_ACCOUNT_CODE is not 6 digits"},

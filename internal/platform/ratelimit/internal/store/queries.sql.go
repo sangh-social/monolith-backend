@@ -32,6 +32,21 @@ func (q *Queries) DeleteOld(ctx context.Context, arg DeleteOldParams) (int64, er
 	return result.RowsAffected(), nil
 }
 
+const giveBack = `-- name: GiveBack :exec
+UPDATE platform.rate_limits SET count = count - 1
+WHERE bucket = $1 AND window_start = $2 AND count > 0
+`
+
+type GiveBackParams struct {
+	Bucket      string
+	WindowStart time.Time
+}
+
+func (q *Queries) GiveBack(ctx context.Context, arg GiveBackParams) error {
+	_, err := q.db.Exec(ctx, giveBack, arg.Bucket, arg.WindowStart)
+	return err
+}
+
 const hit = `-- name: Hit :one
 INSERT INTO platform.rate_limits AS r (bucket, window_start)
 VALUES ($1, $2)

@@ -53,6 +53,16 @@ func (l *Limiter) Hit(ctx context.Context, rule Rule, key string) error {
 		WithDetails(map[string]any{"limit": rule.Limit, "window": rule.window()})
 }
 
+// GiveBack undoes one Hit, for a request that failed through no fault of the user.
+func (l *Limiter) GiveBack(ctx context.Context, rule Rule, key string) error {
+	start := l.now().UTC().Truncate(rule.Window)
+	err := store.New(l.db).GiveBack(ctx, store.GiveBackParams{Bucket: rule.Name + ":" + key, WindowStart: start})
+	if err != nil {
+		return fmt.Errorf("give back rate limit %s: %w", rule.Name, err)
+	}
+	return nil
+}
+
 // HitIP is Hit for the caller's address.
 func (l *Limiter) HitIP(ctx context.Context, rule Rule) error {
 	ip, ok := caller.IP(ctx)

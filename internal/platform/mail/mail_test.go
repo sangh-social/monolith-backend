@@ -45,10 +45,17 @@ func TestSESErrorsHideTheAddress(t *testing.T) {
 	t.Parallel()
 	refused := &smithy.GenericAPIError{Code: "MessageRejected", Message: "Email address is not verified: asha@example.com"}
 	err := (&SES{client: &fakeSES{err: refused}}).Send(t.Context(), message)
-	require.EqualError(t, err, "SES refused the email: MessageRejected")
+	require.EqualError(t, err, "email refused by SES: MessageRejected")
+	require.ErrorIs(t, err, ErrRefused)
+
+	refused.Fault = smithy.FaultServer
+	err = (&SES{client: &fakeSES{err: refused}}).Send(t.Context(), message)
+	require.EqualError(t, err, "SES failed: MessageRejected")
+	require.NotErrorIs(t, err, ErrRefused, "it may have been sent")
 
 	err = (&SES{client: &fakeSES{err: context.DeadlineExceeded}}).Send(t.Context(), message)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.NotErrorIs(t, err, ErrRefused, "it may have been sent")
 }
 
 func TestLogIsReadable(t *testing.T) {

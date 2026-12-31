@@ -11,3 +11,7 @@ WHERE (bucket, window_start) IN (
   WHERE o.window_start < @started_before
   LIMIT @page_size
 );
+
+-- name: GiveBack :exec
+UPDATE platform.rate_limits SET count = count - 1
+WHERE bucket = @bucket AND window_start = @window_start AND count > 0;
