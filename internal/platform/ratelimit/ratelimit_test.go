@@ -115,3 +115,16 @@ func TestClean(t *testing.T) {
 	require.NoError(t, d.QueryRow(t.Context(), "SELECT string_agg(bucket, ',') FROM platform.rate_limits").Scan(&left))
 	require.Equal(t, "today", left)
 }
+
+func TestGiveBack(t *testing.T) {
+	t.Parallel()
+	rule := Rule{"test", 1, time.Hour}
+	now := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	l := New(testdb.New(t), func() time.Time { return now }, Rules{})
+	require.NoError(t, l.GiveBack(t.Context(), rule, "a"), "nothing to give back")
+	require.NoError(t, l.Hit(t.Context(), rule, "a"))
+	require.NoError(t, l.GiveBack(t.Context(), rule, "a"))
+	require.NoError(t, l.GiveBack(t.Context(), rule, "a"), "never below zero")
+	require.NoError(t, l.Hit(t.Context(), rule, "a"))
+	require.Error(t, l.Hit(t.Context(), rule, "a"))
+}

@@ -265,7 +265,11 @@ func (c Config) checkVersions() []error {
 	return errs
 }
 
-var sixDigits = regexp.MustCompile(`^[0-9]{6}$`)
+var (
+	sixDigits = regexp.MustCompile(`^[0-9]{6}$`)
+	// plainAddress has no display name: it must equal what the reviewer types.
+	plainAddress = regexp.MustCompile(`^[!-;=?A-~]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$`)
+)
 
 func (c Config) checkEmail() []error {
 	var errs []error
@@ -275,8 +279,8 @@ func (c Config) checkEmail() []error {
 	if (c.ReviewAccountEmail != "") != c.ReviewAccountCode.IsSet() {
 		return append(errs, errors.New("REVIEW_ACCOUNT_EMAIL and REVIEW_ACCOUNT_CODE must be set together"))
 	}
-	if c.ReviewAccountEmail != "" && !isAddress(c.ReviewAccountEmail) {
-		errs = append(errs, errors.New("REVIEW_ACCOUNT_EMAIL is not an email address"))
+	if c.ReviewAccountEmail != "" && !plainAddress.MatchString(strings.TrimSpace(c.ReviewAccountEmail)) {
+		errs = append(errs, errors.New("REVIEW_ACCOUNT_EMAIL is not a plain email address, such as review@example.com"))
 	}
 	if c.ReviewAccountCode.IsSet() && !sixDigits.MatchString(c.ReviewAccountCode.Reveal()) {
 		errs = append(errs, errors.New("REVIEW_ACCOUNT_CODE is not 6 digits"))

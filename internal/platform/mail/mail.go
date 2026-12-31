@@ -3,6 +3,7 @@ package mail
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 )
 
@@ -12,6 +13,10 @@ type Message struct {
 	Subject string
 	Text    string
 }
+
+// ErrRefused means the email was certainly not sent. After any other error it may
+// still arrive.
+var ErrRefused = errors.New("email refused")
 
 // Mailer sends email. Its errors never contain an address, because they are logged.
 type Mailer interface {

@@ -37,8 +37,7 @@ func NewSES(ctx context.Context, from string) (*SES, error) {
 	return &SES{client: sesv2.NewFromConfig(cfg), from: from}, nil
 }
 
-// Send sends m. After an error it may still have been sent, if only the reply was
-// lost.
+// Send sends m.
 func (s *SES) Send(ctx context.Context, m Message) error {
 	ctx, cancel := context.WithTimeout(ctx, sesTimeout)
 	defer cancel()
@@ -53,7 +52,10 @@ func (s *SES) Send(ctx context.Context, m Message) error {
 	var refused smithy.APIError
 	if errors.As(err, &refused) {
 		// Its text can name the recipient, so keep only the code.
-		return errors.New("SES refused the email: " + refused.ErrorCode())
+		if refused.ErrorFault() == smithy.FaultServer {
+			return errors.New("SES failed: " + refused.ErrorCode())
+		}
+		return fmt.Errorf("%w by SES: %s", ErrRefused, refused.ErrorCode())
 	}
 	if err != nil {
 		return fmt.Errorf("send with SES: %w", err)

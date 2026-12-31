@@ -64,7 +64,8 @@ func (s *Service) SendCode(ctx context.Context, address string) error {
 	if err := s.checkResend(ctx, store.New(s.db), hash); err != nil {
 		return err
 	}
-	if err := s.limiter.Hit(ctx, s.limiter.Rules.LoginCodeEmail, hex.EncodeToString(hash)); err != nil {
+	limitKey := hex.EncodeToString(hash)
+	if err := s.limiter.Hit(ctx, s.limiter.Rules.LoginCodeEmail, limitKey); err != nil {
 		return err
 	}
 
@@ -87,6 +88,11 @@ func (s *Service) SendCode(ctx context.Context, address string) error {
 		if err := s.checkResend(ctx, q, hash); err != nil {
 			return err
 		}
+		// Not left to the newest-code rule: this code is deleted if it cannot be sent,
+		// and the one before must not work again.
+		if err := q.CancelLoginCodes(ctx, store.CancelLoginCodesParams{EmailHash: hash, Now: now}); err != nil {
+			return fmt.Errorf("cancel older login codes: %w", err)
+		}
 		err := q.CreateLoginCode(ctx, store.CreateLoginCodeParams{
 			ID: id, EmailHash: hash, CodeHash: s.codes.code(hash, code), ExpiresAt: now.Add(codeTTL), Now: now,
 		})
@@ -100,7 +106,7 @@ func (s *Service) SendCode(ctx context.Context, address string) error {
 	}
 	// Not through the outbox, which would store the code as plain text.
 	if err := s.mailer.Send(ctx, codeMessage(email, code)); err != nil {
-		return errEmailNotSent.WithCause(errors.Join(err, s.dropCode(ctx, id)))
+		return errEmailNotSent.WithCause(errors.Join(err, s.undoSend(ctx, id, limitKey, errors.Is(err, mail.ErrRefused))))
 	}
 	return nil
 }
@@ -119,15 +125,21 @@ func (s *Service) checkResend(ctx context.Context, q *store.Queries, emailHash [
 	return nil
 }
 
-// dropCode removes a code that was not sent, so the user can ask again at once.
-func (s *Service) dropCode(ctx context.Context, id uuid.UUID) error {
+// undoSend keeps a failure of ours from using up the user's hourly limit. A code
+// that was certainly not sent is also deleted, so the user can ask again at once.
+// Otherwise it stays, because the email may still arrive.
+func (s *Service) undoSend(ctx context.Context, id uuid.UUID, limitKey string, refused bool) error {
 	// Sending may have used up the request's time.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), codeCleanup)
 	defer cancel()
-	if err := store.New(s.db).DeleteLoginCode(ctx, id); err != nil {
-		return fmt.Errorf("delete unsent login code: %w", err)
+	err := s.limiter.GiveBack(ctx, s.limiter.Rules.LoginCodeEmail, limitKey)
+	if !refused {
+		return err
 	}
-	return nil
+	if deleteErr := store.New(s.db).DeleteLoginCode(ctx, id); deleteErr != nil {
+		err = errors.Join(err, fmt.Errorf("delete unsent login code: %w", deleteErr))
+	}
+	return err
 }
 
 // SignInWithCode signs in with an emailed code, and creates the account on the
@@ -146,6 +158,10 @@ func (s *Service) SignInWithCode(ctx context.Context, address, code string) (Sig
 	err = s.db.InTx(ctx, func(tx *db.Tx) error {
 		result, refused = SignIn{}, false
 		q, now := store.New(tx), s.now()
+		// The email before the code, as in SendCode, so the two never deadlock.
+		if err := q.LockEmail(ctx, email); err != nil {
+			return fmt.Errorf("lock email: %w", err)
+		}
 		saved, err := q.LockNewestLoginCode(ctx, hash)
 		if errors.Is(err, pgx.ErrNoRows) {
 			refused = true

@@ -33,6 +33,21 @@ func (q *Queries) ActiveSession(ctx context.Context, arg ActiveSessionParams) (u
 	return id, err
 }
 
+const cancelLoginCodes = `-- name: CancelLoginCodes :exec
+UPDATE authn.login_codes SET used_at = $1::timestamptz
+WHERE email_hash = $2 AND used_at IS NULL
+`
+
+type CancelLoginCodesParams struct {
+	Now       time.Time
+	EmailHash []byte
+}
+
+func (q *Queries) CancelLoginCodes(ctx context.Context, arg CancelLoginCodesParams) error {
+	_, err := q.db.Exec(ctx, cancelLoginCodes, arg.Now, arg.EmailHash)
+	return err
+}
+
 const countWrongTry = `-- name: CountWrongTry :exec
 UPDATE authn.login_codes SET attempts = attempts + 1 WHERE id = $1
 `

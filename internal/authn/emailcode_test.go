@@ -3,6 +3,7 @@ package authn
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/netip"
 	"regexp"
 	"strings"
@@ -28,7 +29,8 @@ const (
 type inbox struct {
 	mu   sync.Mutex
 	sent []mail.Message
-	err  error
+	err  error // nothing is sent
+	lost error // it is sent, but the caller gets this
 }
 
 func (i *inbox) Send(_ context.Context, m mail.Message) error {
@@ -38,7 +40,7 @@ func (i *inbox) Send(_ context.Context, m mail.Message) error {
 		return i.err
 	}
 	i.sent = append(i.sent, m)
-	return nil
+	return i.lost
 }
 
 var sixDigits = regexp.MustCompile(`\b[0-9]{6}\b`)
@@ -271,17 +273,55 @@ func TestHourlyLimits(t *testing.T) {
 	requireLimited(t, err, 57*time.Minute+30*time.Second, 0, "1h")
 }
 
-func TestUnsentCodeCanBeAskedForAgain(t *testing.T) {
+func TestRefusedEmailCanBeAskedForAgain(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	f.inbox.err = errors.New("smtp is down")
-	err := f.SendCode(fromPhone(t), asha)
-	require.ErrorIs(t, err, errEmailNotSent)
-	require.ErrorIs(t, err, f.inbox.err, "the cause is kept for the log")
-	require.Zero(t, f.count(t, "login_codes"))
+	old := f.code(t, asha)
+	f.wait(codeResend)
+	f.inbox.err = fmt.Errorf("%w by the test", mail.ErrRefused)
+	for range 10 { // more than the hourly limit, and without waiting
+		err := f.SendCode(fromPhone(t), asha)
+		require.ErrorIs(t, err, errEmailNotSent)
+		require.ErrorIs(t, err, mail.ErrRefused, "the cause is kept for the log")
+	}
+	require.Equal(t, 1, f.count(t, "login_codes"))
+	f.requireRefused(t, asha, old) // asking for a new one cancelled it
 
 	f.inbox.err = nil
 	f.signInByEmail(t, asha)
+}
+
+// Only the reply was lost, or the time ran out: the email arrives after all.
+func TestCodeWorksAfterALostReply(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.inbox.lost = context.DeadlineExceeded
+	for range 7 { // more than the hourly limit
+		require.ErrorIs(t, f.SendCode(fromPhone(t), asha), errEmailNotSent)
+		requireLimited(t, f.SendCode(fromPhone(t), asha), codeResend, 1, "30s")
+		f.wait(codeResend)
+	}
+	_, err := f.SignInWithCode(fromPhone(t), asha, f.inbox.lastCode(t))
+	require.NoError(t, err)
+}
+
+func TestSendingAndSigningInAtOnce(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	for range 5 {
+		code := f.code(t, asha)
+		f.wait(codeResend)
+		var sendErr, signInErr error
+		var wg sync.WaitGroup
+		wg.Go(func() { sendErr = f.SendCode(fromPhone(t), asha) })
+		wg.Go(func() { _, signInErr = f.SignInWithCode(fromPhone(t), asha, code) })
+		wg.Wait()
+		require.NoError(t, sendErr)
+		if signInErr != nil {
+			require.ErrorIs(t, signInErr, errInvalidCode, "the new code came first")
+		}
+		f.wait(time.Hour)
+	}
 }
 
 func TestReviewAccount(t *testing.T) {
