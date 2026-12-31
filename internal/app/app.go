@@ -15,6 +15,7 @@ import (
 	"github.com/sangh-social/monolith-backend/internal/platform/config"
 	"github.com/sangh-social/monolith-backend/internal/platform/db"
 	"github.com/sangh-social/monolith-backend/internal/platform/httpx"
+	"github.com/sangh-social/monolith-backend/internal/platform/ratelimit"
 )
 
 // requestTimeout leaves time to answer before Lambda ends the request at 10 s.
@@ -40,6 +41,7 @@ func API(cfg config.Config, log *slog.Logger, version string, database *db.DB) (
 		return nil, err
 	}
 	handlers := api.NewStrictHandler(&server{cfg: cfg, version: version}, nil)
+	limiter := ratelimit.New(database, clock.System, ratelimit.DefaultRules())
 	router := httpx.New(log, clock.System, requestTimeout)
 
 	// Before the origin check, because uptime and warm-up calls skip CloudFront.
@@ -52,6 +54,7 @@ func API(cfg config.Config, log *slog.Logger, version string, database *db.DB) (
 	router.Use(httpx.RequireOrigin(cfg.OriginSecret.Reveal(), cfg.OriginSecretPrevious.Reveal()))
 	router.Use(httpx.RequireVersion(cfg.AndroidMinVersion, cfg.IOSMinVersion))
 	router.Use(validate)
+	router.Use(httpx.LimitWrites(limiter))
 	api.RegisterHandlers(router, handlers)
 	return router, nil
 }

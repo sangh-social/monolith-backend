@@ -26,6 +26,9 @@ const (
 	// checked, so it does not decode the request a second time.
 	validatedBody = "x-oapi-codegen-validated-body"
 
+	// headerIdempotencyKey has its own error code when it is missing.
+	headerIdempotencyKey = "Idempotency-Key"
+
 	maxFields    = 50 // bad fields listed in one answer
 	maxFieldName = 64 // bytes of an unknown field's name, which the client chose
 )
@@ -126,7 +129,11 @@ func invalid(err error) error {
 	case p.message != "":
 		return apperr.Invalid("invalid_input", p.message)
 	case len(p.fields) > 0:
-		return apperr.Invalid("invalid_input", "Some fields are not valid.").
+		code, message := "invalid_input", "Some fields are not valid."
+		if p.noKey {
+			code, message = "idempotency_key_required", "The Idempotency-Key header is required."
+		}
+		return apperr.Invalid(code, message).
 			WithDetails(map[string]any{"fields": p.fields[:min(len(p.fields), maxFields)]})
 	default:
 		return nil
@@ -138,6 +145,7 @@ type problems struct {
 	fields  []badField
 	seen    map[string]bool // fields already in the list
 	listed  map[string]bool // objects whose unknown fields are in the list
+	noKey   bool            // the Idempotency-Key header is missing
 	message string          // set when the whole body is unusable
 }
 
@@ -166,6 +174,7 @@ func (p *problems) addRequest(e *openapi3filter.RequestError) {
 	var many openapi3.MultiError
 	switch {
 	case e.Parameter != nil && errors.Is(e.Err, openapi3filter.ErrInvalidRequired):
+		p.noKey = p.noKey || strings.EqualFold(e.Parameter.Name, headerIdempotencyKey)
 		p.field(e.Parameter.Name, "is required")
 	case e.Parameter != nil:
 		p.add(e.Err, e.Parameter.Name)

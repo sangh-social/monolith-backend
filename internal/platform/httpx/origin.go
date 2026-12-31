@@ -3,10 +3,12 @@ package httpx
 import (
 	"crypto/subtle"
 	"net"
+	"net/netip"
 
 	"github.com/gofiber/fiber/v3"
 
 	"github.com/sangh-social/monolith-backend/internal/platform/apperr"
+	"github.com/sangh-social/monolith-backend/internal/platform/caller"
 )
 
 const (
@@ -19,7 +21,8 @@ type viaCloudFront struct{}
 
 // RequireOrigin refuses requests that did not come through CloudFront, which
 // adds the secret to each one. Any non-empty secret is accepted, so it can be
-// changed without downtime. With none set (dev only) every request passes.
+// changed without downtime. With none set (dev only) every request passes. It also
+// puts the caller's address in the context, for the limits per address.
 func RequireOrigin(secrets ...string) fiber.Handler {
 	var accepted [][]byte
 	for _, s := range secrets {
@@ -29,6 +32,7 @@ func RequireOrigin(secrets ...string) fiber.Handler {
 	}
 	return func(c fiber.Ctx) error {
 		if len(accepted) == 0 {
+			keepIP(c)
 			return c.Next()
 		}
 		got := []byte(c.Get(headerOriginSecret))
@@ -40,7 +44,14 @@ func RequireOrigin(secrets ...string) fiber.Handler {
 			return apperr.Forbidden("forbidden", "Forbidden.")
 		}
 		c.Locals(viaCloudFront{}, true)
+		keepIP(c)
 		return c.Next()
+	}
+}
+
+func keepIP(c fiber.Ctx) {
+	if ip, err := netip.ParseAddr(clientIP(c)); err == nil {
+		c.SetContext(caller.WithIP(c.Context(), ip))
 	}
 }
 

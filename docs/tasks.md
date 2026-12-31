@@ -31,7 +31,7 @@ The `draft` branch holds the first version of the backend, written before the st
 | [x] | **B4 Database** | pgx pool, `InTx` with deadlock retry, `sangh migrate`, one schema per module, named constraints, database users, sqlc, test database setup, `GET /internal/health/deep` (database reachable, migration version matches the build; not reachable from outside) | 7, 8, 14, 15 | Migrations run up, down, up; the app user cannot delete user content |
 | [x] | **B5 API spec and validation** | In `api-spec`: remove `/v1`, add `nonce`, `POST /me/deletion`, `GET /app-config`, flat responses, `oasdiff`, Dart client check. In the backend: `make spec`, generated types, request validation, minimum app version check (426), `operation` in the request log line. See the notes from B3 | 5, 11 | A bad request lists every bad field; tests check responses against the spec |
 | [x] | **B6 Outbox and worker** | `sangh worker`, `POST /internal/events`, `outbox`, `outbox_deliveries`, many handlers per event, in-process and SQS queues, retries, daily sweep | 8, 12 | One failing handler neither blocks nor repeats another; lost events are resent |
-| [ ] | **B7 Rate limits and idempotency** | Named limit rules, write-limit middleware, `idempotency.Run`, caller's IP passed to the services | 8, 13 | Tests with simultaneous duplicate requests create one thing |
+| [x] | **B7 Rate limits and idempotency** | Named limit rules, write-limit middleware, `idempotency.Run`, caller's IP passed to the services | 8, 13 | Tests with simultaneous duplicate requests create one thing |
 
 ### Backend accounts
 
@@ -51,8 +51,8 @@ What B3 left in place, and what each task must add to it:
 - **B4:** a database that cannot be reached is `apperr.Unavailable("service_unavailable", …)`, which also sends `Retry-After`. Close the pool after `httpx.Serve` returns, so running requests can finish. `/internal/health/deep` must refuse calls from outside even when they carry the origin secret.
 - **B5:** the spec's `Error` needs `request_id` (required) and `details` always present, `null` when empty. Serve `/healthz` through the generated types, still before `RequireOrigin` in `internal/app/app.go`. Validation runs after `RequireOrigin`. Error text from the validator must not reach the client unless it is safe to show. Add 426 as a new `apperr` kind.
 - **B6:** the worker reuses `httpx.New` and `httpx.Serve`, without `RequireOrigin` because it has no public address. Save `logging.RequestID(ctx)` with each outbox event, and put it back with `logging.WithRequestID` when the event runs.
-- **B7, B9:** `clientIP` in `httpx/origin.go` is private and used only for the log line. Put the address in the request context so per-IP limits can read it; never read the header anywhere else.
-- **B8:** after checking the session, call `c.SetContext(logging.WithUserID(…))`, and `user_id` appears in every log line of the request.
+- **B9, B10:** `clientIP` in `httpx/origin.go` is the only place that reads the address header. Services get the address from `caller.IP(ctx)`.
+- **B8:** after checking the session, call `c.SetContext(caller.WithUser(…))`; the write limit then applies, and `user_id` appears in every log line of the request.
 - **A1 to A3:** `HOST=127.0.0.1` in `.env` keeps the API on your machine. For a real phone, use `adb reverse tcp:8080 tcp:8080` over USB, or empty `HOST` on a network you trust.
 - **B12:** leave `HOST` unset on Lambda. CloudFront adds `X-Origin-Secret` to every request and forwards `CloudFront-Viewer-Address`, `X-App-Version` and `X-Platform`. The Lambda Web Adapter uses `PORT` and checks `/healthz`. The warm-up call is `GET /healthz`. Set `version` with `-ldflags "-X main.version=…"`. Requests by status class and latency are counted from `httpx`.
 
@@ -73,9 +73,16 @@ What B3 left in place, and what each task must add to it:
 
 - **The first module that publishes an event:** build the `Outbox` in `app.API` too, with the same handlers registered as in `app.Worker`, because the API saves one delivery per handler it knows. Publish with `jobs.Add(ctx, tx, …)` inside `db.InTx`. List a module's handlers as `outbox.Subscription`s in its `events.go`.
 - **Handlers:** change nothing except through `tx`, return `nil` when the target is gone, and use `outbox.Permanent` only when trying again cannot help. Renaming a handler strands its unfinished deliveries until the sweep gives them up.
-- **B7, B8, B9:** add a step to `sweepSteps` in `internal/app/worker.go`: idempotency keys and rate-limit counters after 24 hours (B7), expired sessions after 7 days (B8), login codes after 7 days (B9). Delete in pages, to stay under the 5 s statement limit. The `platform` schema exists.
+- **B8, B9:** add a step to `sweepSteps` in `internal/app/worker.go`: expired sessions after 7 days (B8), login codes after 7 days (B9). Delete in pages, to stay under the 5 s statement limit. The `platform` schema exists.
 - **B11:** revoking the Apple token calls Apple, which must not happen inside the transaction. Add the second kind of handler (topic 12) for it.
 - **B12:** on the worker function set `AWS_LWA_PASS_THROUGH_PATH=/internal/events`, `AWS_LWA_READINESS_CHECK_PATH=/healthz` and `AWS_LWA_ERROR_STATUS_CODES=500-599`; without the last one a 500 may count as success, and SQS then deletes the whole batch. The SQS trigger needs `ReportBatchItemFailures` and batches of at most 5; the queue needs `maxReceiveCount` 5 (`outbox.MaxTries`) and a visibility timeout of 6 minutes. Set `QUEUE_URL` on both functions. Both need `sqs:SendMessage`; the worker also needs `sqs:ChangeMessageVisibility`. Check on staging that the retry delays are kept. Alarm on the log lines `job failed for good`, `job given up after 7 days`, `job not started in time on its last try`, `event not queued` and `unreadable message dropped`.
+
+**Notes from B7 for later tasks**
+
+- **B8:** the user must be in the context before `httpx.LimitWrites` runs in `internal/app/app.go`. `/auth/refresh` has no limit: it has no user, and a limit per address could block many phones behind one carrier. Consider one per session.
+- **B9, B10:** call `limiter.Hit` or `HitIP` before the main transaction, never inside it. The rules are ready in `ratelimit/rules.go`. The key for an email is its HMAC, never the address.
+- **Every new limit:** add its rule to `ratelimit.Rules` with the feature. Search, invites and proposals are not there yet.
+- **The first create endpoint (Phase 2):** mark the `Idempotency-Key` header required in the spec, 1 to 64 characters, and list the 400, 409 and 422 answers. Wrap the create in `idempotency.Run`, first in the transaction. Give `idempotency.Hash` the path parameters as well as the body.
 
 B12 may be split: AWS infrastructure first, then the deploy pipeline. Profile photo upload waits for the media module in Phase 3.
 

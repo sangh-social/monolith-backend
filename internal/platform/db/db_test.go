@@ -126,6 +126,7 @@ func TestAppPermissions(t *testing.T) {
 	require.ElementsMatch(t, []string{
 		"authn.login_codes", "authn.sessions", "authn.devices",
 		"platform.outbox", "platform.outbox_deliveries",
+		"platform.idempotency_keys", "platform.rate_limits",
 	}, deletable)
 }
 

@@ -227,7 +227,7 @@ This enforces the soft-delete rule in the database: a bug cannot hard-delete use
 | --- | --- | --- | --- |
 | Who opens them | The Service method, through `db.InTx`; handlers never do; store functions accept a pool or a transaction | One place decides what is atomic; the worker reuses the same methods | Transactions in handlers; one transaction per request from middleware |
 | Isolation | Read committed plus explicit `SELECT … FOR UPDATE` where a rule depends on what was read | Predictable; matches the database design's vote query | Serializable everywhere (retry storms) |
-| Lock order | Group row first, then proposal, then membership and role rows, then anything else. The group row is the lock for everything in that group | A fixed order prevents deadlocks | Ad-hoc order |
+| Lock order | Group row first, then proposal, then membership and role rows, then anything else. The one exception is the idempotency key, claimed before them all; only repeats of the same request want it. The group row is the lock for everything in that group | A fixed order prevents deadlocks | Ad-hoc order |
 | Deadlock retry | `InTx` reruns the function up to 3 times with jittered backoff on deadlock (40P01) or serialization (40001) errors only | Safe because nothing outside the database happens inside a transaction | No retry |
 | Side effects | Never inside a transaction: no email, push, S3 or HTTP calls. Use the outbox (delay fine) or `tx.AfterCommit` (must be immediate, such as the login-code email) | A rollback can't undo a sent email; slow calls hold locks | Calls mid-transaction |
 | Counters | One statement: `UPDATE … SET n = n + 1` | No lost updates | Read-modify-write in Go |
@@ -241,9 +241,9 @@ This enforces the soft-delete rule in the database: a bug cannot hard-delete use
 | Storage | Key saved in the same transaction as the created thing | Both commit or neither; no half-done state |
 | Concurrent duplicates | The second insert of the same key waits on the unique index, then returns the saved result; past the 3 s lock timeout it gets 409 `request_in_progress` | No "in progress" state needed |
 | What's saved | The Service result as JSON, not the HTTP response | Services stay HTTP-free |
-| Reused key, different body | A request hash is stored; a mismatch gives 422 `idempotency_key_reused` | Catches client bugs |
+| Reused key, different request | A hash of the operation, path parameters and body is stored; a mismatch gives 422 `idempotency_key_reused` | Catches client bugs |
 | Failures | Not saved (rolled back); a retry runs again | Nothing changed, so rerunning is safe |
-| Rules | Scoped per user; 1–64 characters (the app sends a UUID); missing gives 400 `idempotency_key_required`; kept 24 h, removed by the sweep | Matches the docs |
+| Rules | Scoped per user; 1–64 characters (the app sends a UUID); missing gives 400 `idempotency_key_required`, sent by request validation because the spec marks the header required; kept 24 h, removed by the sweep | Matches the docs |
 | Scope | Create endpoints only; votes, joins and settings edits are naturally repeatable | — |
 | Code | `idempotency.Run(ctx, tx, user, key, requestHash, fn)` in `platform` | One-line wrap per endpoint |
 
@@ -440,7 +440,7 @@ From the docs: outbox in the same transaction, SQS, a separate `sangh-worker` La
 | IP limits | High, backstop only; IPv6 grouped by /64 | Carrier NAT puts thousands of Indian mobile users behind one IP; a /64 is one device or home | Tight per-IP limits |
 | Storage | `rate_limits` as an `UNLOGGED` table | Much cheaper writes; losing counters on a crash or compute restart is acceptable for ≤ 24 h windows | Logged table; Redis |
 | Method | Fixed window (minute, hour, UTC day), one `INSERT … ON CONFLICT DO UPDATE … RETURNING count` | One statement; boundary bursts harmless at these levels | Sliding window, token bucket |
-| Where | Generic write limit as middleware on every non-GET route; specific limits inside the Service | Generic can't be forgotten; specific depend on context | All in middleware |
+| Where | Generic write limit as middleware on every non-GET route, after validation, so a bad request costs no database write; it skips requests without a user; specific limits inside the Service | Generic can't be forgotten; specific depend on context | All in middleware |
 | Transaction | Counted in its own statement before the main transaction | Failed attempts still count | Inside the transaction |
 | Response | 429 `rate_limited`, `Retry-After` seconds, `details: {limit, window}` | The app can say when to retry | — |
 | Config | Named rules in one Go file, overridable in tests | One place to tune | Scattered numbers |

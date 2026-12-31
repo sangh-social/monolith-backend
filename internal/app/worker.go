@@ -18,7 +18,9 @@ import (
 	"github.com/sangh-social/monolith-backend/internal/platform/config"
 	"github.com/sangh-social/monolith-backend/internal/platform/db"
 	"github.com/sangh-social/monolith-backend/internal/platform/httpx"
+	"github.com/sangh-social/monolith-backend/internal/platform/idempotency"
 	"github.com/sangh-social/monolith-backend/internal/platform/outbox"
+	"github.com/sangh-social/monolith-backend/internal/platform/ratelimit"
 )
 
 const (
@@ -105,15 +107,20 @@ func Worker(ctx context.Context, cfg config.Config, log *slog.Logger, version st
 	// Modules' handlers are registered here, and in the API, from the first module
 	// that has one.
 	jobs := outbox.New(database, queue, clock.System, log)
-	return newWorker(jobs, delay, sweepSteps(jobs), log, version), nil
+	return newWorker(jobs, delay, sweepSteps(jobs, database, clock.System), log, version), nil
 }
 
 // sweepSteps lists the daily sweep. Each module adds a step for its own tables.
-func sweepSteps(jobs *outbox.Outbox) []sweepStep {
+func sweepSteps(jobs *outbox.Outbox, database *db.DB, now clock.Clock) []sweepStep {
+	limiter := ratelimit.New(database, now, ratelimit.DefaultRules())
 	return []sweepStep{
 		{"events_given_up", jobs.GiveUp}, // first, so they are not resent
 		{"events_resent", jobs.Resend},
 		{"events_deleted", jobs.Clean},
+		{"idempotency_keys_deleted", func(ctx context.Context) (int, error) {
+			return idempotency.Clean(ctx, database, now())
+		}},
+		{"rate_limits_deleted", limiter.Clean},
 	}
 }
 

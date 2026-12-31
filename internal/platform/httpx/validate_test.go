@@ -220,3 +220,23 @@ func TestValidateUnknownRoute(t *testing.T) {
 	require.NotContains(t, s.logs.String(), "secret")
 	require.NotContains(t, s.logs.String(), "operation")
 }
+
+func TestMissingIdempotencyKey(t *testing.T) {
+	t.Parallel()
+	spec, err := openapi3.NewLoader().LoadFromData([]byte(strings.Replace(testSpec,
+		"{name: Idempotency-Key, in: header,", "{name: Idempotency-Key, in: header, required: true,", 1)))
+	require.NoError(t, err)
+	validate, err := Validate(spec)
+	require.NoError(t, err)
+	s := newServer()
+	s.Use(validate)
+	s.Put("/things/:id", func(c fiber.Ctx) error { return c.SendStatus(http.StatusNoContent) })
+
+	res := s.put(t, "/things/"+goodID, "application/json", `{"name":"toolong"}`, nil)
+	require.Equal(t, http.StatusBadRequest, res.status)
+	require.Equal(t, "idempotency_key_required", res.error.Code)
+	require.Len(t, res.error.Details["fields"], 2, "the other bad fields are still listed")
+
+	res = s.put(t, "/things/"+goodID, "application/json", `{"name":"tea"}`, map[string]string{"Idempotency-Key": "k"})
+	require.Equal(t, http.StatusNoContent, res.status)
+}
