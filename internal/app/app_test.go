@@ -37,7 +37,7 @@ func newServer(t *testing.T, database *db.DB, internal string) testServer {
 	t.Helper()
 	logs := &bytes.Buffer{}
 	cfg := config.Config{
-		OriginSecret: config.NewSecret(originSecret), InternalSecret: config.NewSecret(internal),
+		OriginSecret: config.NewSecret(originSecret), InternalSecret: config.NewSecret(internal), JWTKey: jwtKey,
 		AndroidMinVersion: appVersion(t, "1.2.0"), AndroidLatestVersion: appVersion(t, "1.4.0"),
 		IOSMinVersion: appVersion(t, "1.3.0"), IOSLatestVersion: appVersion(t, "1.4.1"),
 	}
@@ -82,6 +82,9 @@ func (s testServer) do(t *testing.T, method, path, body string, headers map[stri
 		apitest.Require(t, req, res)
 	}
 	var got map[string]any
+	if res.StatusCode == http.StatusNoContent {
+		return answer{res.StatusCode, res.Header, got}
+	}
 	require.NoError(t, json.NewDecoder(res.Body).Decode(&got))
 	return answer{res.StatusCode, res.Header, got}
 }
@@ -158,13 +161,15 @@ func TestBadRequestListsEveryField(t *testing.T) {
 
 func TestNotBuiltYet(t *testing.T) {
 	t.Parallel()
-	s := newServer(t, unreachable(t), internalSecret)
+	d := testdb.New(t)
+	s := newServer(t, d, internalSecret)
+	_, tokens := signIn(t, d)
 	for _, req := range [][3]string{
 		{http.MethodGet, "/me", ""},
 		{http.MethodPatch, "/me", `{"name":"Asha"}`},
 		{http.MethodPut, "/me/devices/0192f3a1-7c4e-7b21-9d53-2f6a8c1e4b70", `{"fcm_token":"t","platform":"ios"}`},
 	} {
-		res := s.do(t, req[0], req[1], req[2], throughCloudFront("", ""))
+		res := s.do(t, req[0], req[1], req[2], withToken(tokens.Access))
 		require.Equal(t, http.StatusNotFound, res.status)
 		require.Equal(t, "not_found", res.error(t)["code"])
 	}

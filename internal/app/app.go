@@ -10,6 +10,7 @@ import (
 	"github.com/gofiber/fiber/v3"
 
 	"github.com/sangh-social/monolith-backend/internal/api"
+	"github.com/sangh-social/monolith-backend/internal/authn"
 	"github.com/sangh-social/monolith-backend/internal/platform/apperr"
 	"github.com/sangh-social/monolith-backend/internal/platform/clock"
 	"github.com/sangh-social/monolith-backend/internal/platform/config"
@@ -36,11 +37,14 @@ func API(cfg config.Config, log *slog.Logger, version string, database *db.DB) (
 	if err != nil {
 		return nil, fmt.Errorf("load the API spec: %w", err)
 	}
-	validate, err := httpx.Validate(spec)
+	accounts := authn.New(database, clock.System, log, cfg.JWTKey, cfg.JWTKeyPrevious)
+	validate, err := httpx.Validate(spec, accounts.Authenticate)
 	if err != nil {
 		return nil, err
 	}
-	handlers := api.NewStrictHandler(&server{cfg: cfg, version: version}, nil)
+	handlers := api.NewStrictHandler(&server{
+		authnHandlers: authn.NewHandlers(accounts), cfg: cfg, version: version,
+	}, nil)
 	limiter := ratelimit.New(database, clock.System, ratelimit.DefaultRules())
 	router := httpx.New(log, clock.System, requestTimeout)
 
@@ -53,7 +57,7 @@ func API(cfg config.Config, log *slog.Logger, version string, database *db.DB) (
 
 	router.Use(httpx.RequireOrigin(cfg.OriginSecret.Reveal(), cfg.OriginSecretPrevious.Reveal()))
 	router.Use(httpx.RequireVersion(cfg.AndroidMinVersion, cfg.IOSMinVersion))
-	router.Use(validate)
+	router.Use(validate) // also checks the session, which LimitWrites needs
 	router.Use(httpx.LimitWrites(limiter))
 	api.RegisterHandlers(router, handlers)
 	return router, nil

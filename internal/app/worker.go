@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sangh-social/monolith-backend/internal/api"
+	"github.com/sangh-social/monolith-backend/internal/authn"
 	"github.com/sangh-social/monolith-backend/internal/platform/clock"
 	"github.com/sangh-social/monolith-backend/internal/platform/config"
 	"github.com/sangh-social/monolith-backend/internal/platform/db"
@@ -107,11 +108,12 @@ func Worker(ctx context.Context, cfg config.Config, log *slog.Logger, version st
 	// Modules' handlers are registered here, and in the API, from the first module
 	// that has one.
 	jobs := outbox.New(database, queue, clock.System, log)
-	return newWorker(jobs, delay, sweepSteps(jobs, database, clock.System), log, version), nil
+	accounts := authn.New(database, clock.System, log, cfg.JWTKey, cfg.JWTKeyPrevious)
+	return newWorker(jobs, delay, sweepSteps(jobs, database, clock.System, accounts), log, version), nil
 }
 
 // sweepSteps lists the daily sweep. Each module adds a step for its own tables.
-func sweepSteps(jobs *outbox.Outbox, database *db.DB, now clock.Clock) []sweepStep {
+func sweepSteps(jobs *outbox.Outbox, database *db.DB, now clock.Clock, accounts *authn.Service) []sweepStep {
 	limiter := ratelimit.New(database, now, ratelimit.DefaultRules())
 	return []sweepStep{
 		{"events_given_up", jobs.GiveUp}, // first, so they are not resent
@@ -121,6 +123,7 @@ func sweepSteps(jobs *outbox.Outbox, database *db.DB, now clock.Clock) []sweepSt
 			return idempotency.Clean(ctx, database, now())
 		}},
 		{"rate_limits_deleted", limiter.Clean},
+		{"sessions_deleted", accounts.CleanSessions},
 	}
 }
 

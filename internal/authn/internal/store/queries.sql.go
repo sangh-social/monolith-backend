@@ -7,17 +7,169 @@ package store
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 )
 
-const userStatus = `-- name: UserStatus :one
-SELECT status FROM authn.users WHERE id = $1
+const activeSession = `-- name: ActiveSession :one
+SELECT s.id FROM authn.sessions s
+JOIN authn.users u ON u.id = s.user_id
+WHERE s.id = $1 AND s.user_id = $2
+  AND s.revoked_at IS NULL AND s.expires_at > $3 AND u.status = 'active'
 `
 
-func (q *Queries) UserStatus(ctx context.Context, id uuid.UUID) (string, error) {
-	row := q.db.QueryRow(ctx, userStatus, id)
-	var status string
-	err := row.Scan(&status)
-	return status, err
+type ActiveSessionParams struct {
+	ID     uuid.UUID
+	UserID uuid.UUID
+	Now    time.Time
+}
+
+// Runs on every request. No row means the user must sign in again.
+func (q *Queries) ActiveSession(ctx context.Context, arg ActiveSessionParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, activeSession, arg.ID, arg.UserID, arg.Now)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
+const createSession = `-- name: CreateSession :exec
+INSERT INTO authn.sessions (id, user_id, refresh_token_hash, expires_at, created_at)
+VALUES ($1, $2, $3, $4, $5)
+`
+
+type CreateSessionParams struct {
+	ID               uuid.UUID
+	UserID           uuid.UUID
+	RefreshTokenHash []byte
+	ExpiresAt        time.Time
+	Now              time.Time
+}
+
+func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) error {
+	_, err := q.db.Exec(ctx, createSession,
+		arg.ID,
+		arg.UserID,
+		arg.RefreshTokenHash,
+		arg.ExpiresAt,
+		arg.Now,
+	)
+	return err
+}
+
+const deleteOldSessions = `-- name: DeleteOldSessions :execrows
+DELETE FROM authn.sessions
+WHERE id IN (
+  SELECT o.id FROM authn.sessions o
+  WHERE o.expires_at < $1 OR o.revoked_at < $1
+  LIMIT $2
+)
+`
+
+type DeleteOldSessionsParams struct {
+	EndedBefore time.Time
+	PageSize    int32
+}
+
+func (q *Queries) DeleteOldSessions(ctx context.Context, arg DeleteOldSessionsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteOldSessions, arg.EndedBefore, arg.PageSize)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const endSession = `-- name: EndSession :exec
+WITH ended AS (
+  UPDATE authn.sessions s SET revoked_at = $1::timestamptz
+  WHERE s.id = $2 AND s.revoked_at IS NULL
+  RETURNING s.user_id, s.device_id
+)
+DELETE FROM authn.devices d USING ended e
+WHERE d.id = e.device_id AND d.user_id = e.user_id
+`
+
+type EndSessionParams struct {
+	Now time.Time
+	ID  uuid.UUID
+}
+
+// Also deletes the phone's device, so it gets no more pushes.
+func (q *Queries) EndSession(ctx context.Context, arg EndSessionParams) error {
+	_, err := q.db.Exec(ctx, endSession, arg.Now, arg.ID)
+	return err
+}
+
+const lockActiveSession = `-- name: LockActiveSession :one
+SELECT s.user_id, s.refresh_token_hash, s.previous_hash, s.rotated_at FROM authn.sessions s
+JOIN authn.users u ON u.id = s.user_id
+WHERE s.id = $1 AND s.revoked_at IS NULL AND s.expires_at > $2 AND u.status = 'active'
+FOR UPDATE OF s
+`
+
+type LockActiveSessionParams struct {
+	ID  uuid.UUID
+	Now time.Time
+}
+
+type LockActiveSessionRow struct {
+	UserID           uuid.UUID
+	RefreshTokenHash []byte
+	PreviousHash     []byte
+	RotatedAt        *time.Time
+}
+
+func (q *Queries) LockActiveSession(ctx context.Context, arg LockActiveSessionParams) (LockActiveSessionRow, error) {
+	row := q.db.QueryRow(ctx, lockActiveSession, arg.ID, arg.Now)
+	var i LockActiveSessionRow
+	err := row.Scan(
+		&i.UserID,
+		&i.RefreshTokenHash,
+		&i.PreviousHash,
+		&i.RotatedAt,
+	)
+	return i, err
+}
+
+const replaceRefreshToken = `-- name: ReplaceRefreshToken :exec
+UPDATE authn.sessions
+SET refresh_token_hash = $1, expires_at = $2
+WHERE id = $3
+`
+
+type ReplaceRefreshTokenParams struct {
+	RefreshTokenHash []byte
+	ExpiresAt        time.Time
+	ID               uuid.UUID
+}
+
+// For a token used again within the grace period. previous_hash and rotated_at
+// stay, so using it does not extend the period.
+func (q *Queries) ReplaceRefreshToken(ctx context.Context, arg ReplaceRefreshTokenParams) error {
+	_, err := q.db.Exec(ctx, replaceRefreshToken, arg.RefreshTokenHash, arg.ExpiresAt, arg.ID)
+	return err
+}
+
+const rotateRefreshToken = `-- name: RotateRefreshToken :exec
+UPDATE authn.sessions
+SET previous_hash = refresh_token_hash, rotated_at = $1,
+    refresh_token_hash = $2, expires_at = $3
+WHERE id = $4
+`
+
+type RotateRefreshTokenParams struct {
+	Now              *time.Time
+	RefreshTokenHash []byte
+	ExpiresAt        time.Time
+	ID               uuid.UUID
+}
+
+func (q *Queries) RotateRefreshToken(ctx context.Context, arg RotateRefreshTokenParams) error {
+	_, err := q.db.Exec(ctx, rotateRefreshToken,
+		arg.Now,
+		arg.RefreshTokenHash,
+		arg.ExpiresAt,
+		arg.ID,
+	)
+	return err
 }

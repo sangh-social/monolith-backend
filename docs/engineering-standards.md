@@ -265,9 +265,9 @@ Schema change: `idempotency_keys` gains `request_hash`; `status` is dropped.
 | --- | --- | --- | --- |
 | Access token | JWT, 15 minutes, HS256; claims `sub`, `sid`, `iss`, `aud`, `iat`, `exp`; 30 s clock leeway | One program signs and checks | RS256/EdDSA (switch at the microservice split, when other services verify) |
 | Key rotation | Sign with `JWT_KEY`; verify with `JWT_KEY` or `JWT_KEY_PREVIOUS` | Rotation doesn't sign everyone out | Single key |
-| Refresh token | 32 random bytes as `sessionId.secret`; only SHA-256 stored | High entropy, so a plain hash is safe; a leak gives no usable tokens | JWT refresh tokens (not revocable) |
+| Refresh token | `sessionId.secret`, 32 bytes: random at sign-in, then HMAC-SHA256 of the secret before it, with a key derived from `JWT_KEY`; only SHA-256 stored | Repeating a refresh gives the same token, so it does not matter which request is handled last; high entropy, so a plain hash is safe; a leak of the database gives no usable tokens | A random secret each time (a late first request would replace the token the app has); JWT refresh tokens (not revocable) |
 | Rotation | New refresh token on every use; reuse of an old one ends the session | AUTH-06 | — |
-| Weak-network grace | The previous token's hash is kept for 60 s; reuse inside that window gets a fresh pair, later reuse ends the session; the app sends one refresh at a time | A lost refresh reply on weak 4G must not sign the user out | Strict reuse detection |
+| Weak-network grace | The previous token's hash is kept for 60 s; reuse inside that window gets the same new refresh token, later reuse ends the session; using it does not restart the 60 s; the app sends one refresh at a time | A lost refresh reply on weak 4G must not sign the user out | Strict reuse detection |
 | Lifetime | Sliding: each refresh sets expiry to now + 30 days | Active users stay signed in; idle 30 days signs out | Fixed 30 days from sign-in |
 | Per-request check | Every request loads session + user in one indexed query | Logout, suspension and deletion apply immediately; status and onboarding state are needed anyway | Stateless JWT (up to 15 min of stale access) |
 | Transport | `Authorization: Bearer` only | No CSRF surface | Cookies |
@@ -285,7 +285,7 @@ Schema: `sessions` keeps `previous_hash` with `rotated_at`, and gains a nullable
 | Nonce | The app generates a random nonce, the provider embeds its hash, the server checks it; spec adds `nonce` to both requests |
 | Email code | 6 digits, 10 min, single use, cancelled after 5 wrong tries, HMAC with a server key; a new code cancels the old one; resend after 30 s; 5 per email and 20 per IP per hour; same reply whether or not the account exists |
 | One account per email | Signing in by any method with a verified email already in use signs into that account and links the new identity to it (AUTH-09). Unverified emails never link. Apple "Hide my email" relay addresses match nothing, so they create a new account |
-| Status | Suspended: sign-in refused (403 `account_suspended`), sessions ended. Deleted: sign-in restores with `restored: true` |
+| Status | Suspended: sign-in refused (403 `account_suspended`); sessions ended (their requests get 401 `unauthenticated`). Deleted: sign-in restores with `restored: true` |
 | Onboarding gate | Until age, handle and name are set, only onboarding endpoints work; others 403 `onboarding_required` |
 | Logout | Ends the session and deletes the device row linked to it, so the phone stops receiving pushes |
 | Review account | If `REVIEW_ACCOUNT_EMAIL` and secret `REVIEW_ACCOUNT_CODE` are set, that email accepts that fixed code and no email is sent; rate limits still apply |
@@ -437,6 +437,7 @@ From the docs: outbox in the same transaction, SQS, a separate `sangh-worker` La
 | Part | Choice | Why | Not chosen |
 | --- | --- | --- | --- |
 | Reads | **Not counted** (except search) | Counting makes every GET a database write; cost is capped by API Lambda concurrency, content needs sign-in and membership; AWS WAF rate rules at CloudFront later if abuse appears | 300 reads/min in Postgres (API doc) |
+| Refresh | `/auth/refresh` is not counted | Refusing a made-up token is one indexed read, and counting it would be a write; the lock on the session makes its refreshes take turns | A limit per IP (carrier NAT) or per session |
 | IP limits | High, backstop only; IPv6 grouped by /64 | Carrier NAT puts thousands of Indian mobile users behind one IP; a /64 is one device or home | Tight per-IP limits |
 | Storage | `rate_limits` as an `UNLOGGED` table | Much cheaper writes; losing counters on a crash or compute restart is acceptable for ≤ 24 h windows | Logged table; Redis |
 | Method | Fixed window (minute, hour, UTC day), one `INSERT … ON CONFLICT DO UPDATE … RETURNING count` | One statement; boundary bursts harmless at these levels | Sliding window, token bucket |

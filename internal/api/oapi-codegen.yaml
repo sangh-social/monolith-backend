@@ -5,3 +5,8 @@ generate:
   fiber-v3-server: true
   strict-server: true
   embedded-spec: true
+output-options:
+  type-mapping:
+    string:
+      formats:
+        date-time: {type: Time} # internal/api/time.go
