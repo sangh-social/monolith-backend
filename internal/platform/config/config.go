@@ -10,9 +10,11 @@ import (
 	"io/fs"
 	"log/slog"
 	"maps"
+	"net/mail"
 	"net/url"
 	"os"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -56,6 +58,15 @@ type Config struct {
 	// QueueURL is the SQS queue that starts the worker. Unset runs event handlers
 	// in this process, right after the commit.
 	QueueURL string `env:"QUEUE_URL"`
+
+	// MailFrom is the sender of our emails. Unset writes emails to the log instead,
+	// login codes included.
+	MailFrom string `env:"MAIL_FROM"`
+
+	// ReviewAccountEmail signs in with ReviewAccountCode instead of an emailed code,
+	// for the people who review the app for the stores. Set both or neither.
+	ReviewAccountEmail string `env:"REVIEW_ACCOUNT_EMAIL"`
+	ReviewAccountCode  Secret `env:"REVIEW_ACCOUNT_CODE"`
 
 	// Apps below the minimum must update before they are served. Apps below the
 	// latest offer an update.
@@ -170,6 +181,7 @@ func load(ctx context.Context, vars map[string]string, dotenv string, fetch fetc
 	c, errs := parse[Config](vars)
 	errs = append(errs, checkDatabaseURL("DATABASE_URL", c.DatabaseURL, c.Env)...)
 	errs = append(errs, c.checkVersions()...)
+	errs = append(errs, c.checkEmail()...)
 	errs = append(errs, c.unsafe()...)
 	if err := errors.Join(errs...); err != nil {
 		return Config{}, err
@@ -253,6 +265,33 @@ func (c Config) checkVersions() []error {
 	return errs
 }
 
+var sixDigits = regexp.MustCompile(`^[0-9]{6}$`)
+
+func (c Config) checkEmail() []error {
+	var errs []error
+	if c.MailFrom != "" && !isAddress(c.MailFrom) {
+		errs = append(errs, errors.New("MAIL_FROM is not an email address"))
+	}
+	if (c.ReviewAccountEmail != "") != c.ReviewAccountCode.IsSet() {
+		return append(errs, errors.New("REVIEW_ACCOUNT_EMAIL and REVIEW_ACCOUNT_CODE must be set together"))
+	}
+	if c.ReviewAccountEmail != "" && !isAddress(c.ReviewAccountEmail) {
+		errs = append(errs, errors.New("REVIEW_ACCOUNT_EMAIL is not an email address"))
+	}
+	if c.ReviewAccountCode.IsSet() && !sixDigits.MatchString(c.ReviewAccountCode.Reveal()) {
+		errs = append(errs, errors.New("REVIEW_ACCOUNT_CODE is not 6 digits"))
+	}
+	return errs
+}
+
+func isAddress(s string) bool {
+	_, err := mail.ParseAddress(s)
+	return err == nil
+}
+
+// AllowsDevToken reports whether `sangh token` may sign in as anyone.
+func (c Config) AllowsDevToken() bool { return c.Env == Dev }
+
 // unsafe lists settings that staging and production refuse.
 func (c Config) unsafe() []error {
 	if !c.Env.deployed() {
@@ -273,6 +312,9 @@ func (c Config) unsafe() []error {
 	// In-process, a failed job would wait for the daily sweep.
 	if u, err := url.Parse(c.QueueURL); err != nil || u.Scheme != "https" || u.Host == "" {
 		errs = append(errs, fmt.Errorf("QUEUE_URL needs an https:// address in %s", c.Env))
+	}
+	if c.MailFrom == "" { // the log would hold login codes
+		errs = append(errs, fmt.Errorf("MAIL_FROM is required in %s", c.Env))
 	}
 	if c.JWTKey.isExample() {
 		errs = append(errs, fmt.Errorf("JWT_KEY is the public example key, refused in %s", c.Env))

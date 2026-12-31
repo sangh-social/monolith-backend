@@ -3,6 +3,7 @@
 //	sangh api                      serve the API
 //	sangh worker                   run background jobs, one queue batch per request
 //	sangh migrate up|down|status   change the database schema
+//	sangh token <email>            print an access token, for local work only
 //	sangh version                  print the build version
 package main
 
@@ -30,7 +31,7 @@ import (
 // version is the git commit, set at build time with -ldflags.
 var version = "dev"
 
-var errUsage = errors.New("usage: sangh api | worker | migrate up|down|status | version")
+var errUsage = errors.New("usage: sangh api | worker | migrate up|down|status | token <email> | version")
 
 func main() {
 	// Lambda, Docker and air stop the program with SIGTERM or an interrupt.
@@ -48,13 +49,20 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	if len(args) == 2 && args[0] == "migrate" {
 		return runMigrate(ctx, args[1], out)
 	}
+	if len(args) == 2 && args[0] == "token" {
+		return runToken(ctx, args[1], out)
+	}
 	if len(args) != 1 {
 		return errUsage
 	}
 	switch args[0] {
 	case "api":
-		return serve(ctx, out, func(_ context.Context, cfg config.Config, log *slog.Logger, version string, database *db.DB) (*fiber.App, error) {
-			return app.API(cfg, log, version, database) //nolint:contextcheck // each request brings its own
+		return serve(ctx, out, func(ctx context.Context, cfg config.Config, log *slog.Logger, version string, database *db.DB) (*fiber.App, error) {
+			mailer, err := app.NewMailer(ctx, cfg, log)
+			if err != nil {
+				return nil, err
+			}
+			return app.API(cfg, log, version, database, mailer) //nolint:contextcheck // each request brings its own
 		})
 	case "worker":
 		return serve(ctx, out, app.Worker)
@@ -93,6 +101,26 @@ func serve(ctx context.Context, out io.Writer, build builder) error {
 		return err
 	}
 	return httpx.Serve(ctx, server, ln, log)
+}
+
+// runToken prints only the token, so a script can use it. It signs in as anyone,
+// so it works only in dev.
+func runToken(ctx context.Context, email string, out io.Writer) error {
+	cfg, err := config.Load(ctx)
+	if err != nil {
+		return fmt.Errorf("settings:\n%w", err)
+	}
+	database, err := db.Open(ctx, cfg.DatabaseURL.Reveal(), db.PoolSize)
+	if err != nil {
+		return fmt.Errorf("DATABASE_URL: %w", err)
+	}
+	defer database.Close()
+	token, err := app.DevToken(ctx, cfg, slog.New(slog.DiscardHandler), database, email)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(out, token)
+	return err
 }
 
 // runMigrate changes the database schema. A deploy runs it before the new code

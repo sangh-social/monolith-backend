@@ -12,6 +12,7 @@ Go backend for Sangh, a modular monolith. Work follows `docs/tasks.md`, one task
 - `make dev`: runs the API with hot reload on `localhost:8080`; `go run ./cmd/sangh api` runs it once.
 - `make worker`: runs the background worker on `localhost:8081`. Without `QUEUE_URL`, event handlers run inside the API, so it is only needed for the daily sweep: `curl localhost:8081/internal/events -d '{"Records":[{"messageId":"1","body":"{\"task\":\"sweep.daily\"}"}]}'`.
 - `make test`, `make test-unit`, `go test ./cmd/sangh -run TestRunVersion`
+- `make token EMAIL=asha@example.com`: prints an access token for local work, creating the account if needed. Without `MAIL_FROM`, login codes are in the API's log.
 - `make migrate`: brings the local database up to date; `make migrate-new NAME=groups_core` creates the next migration; `go run ./cmd/sangh migrate down` undoes the newest one (dev only).
 - `make gen`: regenerates `internal/<module>/internal/store` after a change to `queries.sql` or a migration, and `internal/api`.
 - `make spec V=v0.2.0`: copies that release of `api-spec` to `api/openapi.yaml` and regenerates `internal/api`. Never edit either by hand; `make spec-check` compares the copy with the release.

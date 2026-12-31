@@ -58,7 +58,7 @@ Levels: `debug` = detail for diagnosing; `info` = one line per request plus impo
 - **One `info` line per finished request:** time, level, `msg:"request"`, `request_id`, `method`, `path`, `operation`, `status`, `ms`, `user_id`, `ip`, `app_version`, `platform`. `path` is the route pattern (`/invites/:code`), never the real path, because an invite path holds a live code; a request that reaches no route has `unmatched`. Successful health check and warm-up calls are not logged.
 - **Request fields are added automatically.** Middleware puts `request_id` and `user_id` in the context; a slog handler wrapper adds them to every `log.InfoContext(ctx, ...)` line. The logger is passed into modules like the config; no global. The request id is saved with each outbox event, so a background job logs the id of the request that caused it.
 - **Errors are logged once, at the edge.** Module code wraps errors with context (`fmt.Errorf("load user: %w", err)`) and returns them. Only the HTTP error handler and the worker log them, with the full chain. 4xx responses are not logged as errors; the request line shows them.
-- **Never logged:** tokens, login codes, keys, passwords, email addresses, and the text of posts, comments and messages. Users appear by id. As a safety net, the logger blanks fields whose name contains `token`, `password`, `secret`, `authorization`, `cookie`, `email`, `api_key`, `private_key` or `jwt_key`, is exactly `otp` or `body`, or ends in `code` (except `error_code`, `status_code` and `exit_code`). It cannot see inside messages, errors or whole structs. Log an error's code as `error_code`, because `code` is blanked. IP addresses are logged in the request line for abuse investigation and expire with the logs.
+- **Never logged:** tokens, login codes, keys, passwords, email addresses, and the text of posts, comments and messages. Users appear by id. As a safety net, the logger blanks fields whose name contains `token`, `password`, `secret`, `authorization`, `cookie`, `email`, `api_key`, `private_key` or `jwt_key`, is exactly `otp` or `body`, or ends in `code` (except `error_code`, `status_code` and `exit_code`). It cannot see inside messages, errors or whole structs. Log an error's code as `error_code`, because `code` is blanked. The one exception is local work: with `MAIL_FROM` empty, each email is written to the log with its address and login code, and staging and production refuse to start that way. IP addresses are logged in the request line for abuse investigation and expire with the logs.
 - Error alerts (Sentry), tracing and metrics belong to the observability topic.
 
 ## 4. Error handling (2026-12-28)
@@ -283,12 +283,12 @@ Schema: `sessions` keeps `previous_hash` with `rotated_at`, and gains a nullable
 | Google | ID token checked against Google's keys: issuer, expiry, audience (our client ids), `email_verified`, nonce |
 | Apple | Identity token checked against Apple's keys (audience = bundle id), nonce; authorization code exchanged for a refresh token, stored AES-GCM encrypted, revoked on deletion (AUTH-10) |
 | Nonce | The app generates a random nonce, the provider embeds its hash, the server checks it; spec adds `nonce` to both requests |
-| Email code | 6 digits, 10 min, single use, cancelled after 5 wrong tries, HMAC with a server key; a new code cancels the old one; resend after 30 s; 5 per email and 20 per IP per hour; same reply whether or not the account exists |
+| Email code | 6 digits, 10 min, single use, cancelled after 5 wrong tries, HMAC with a key derived from `JWT_KEY` (changing it only cancels codes already sent); a new code cancels the old one; resend after 30 s; 5 per email and 200 per IP per hour (topic 13); same reply whether or not the account exists. Sent during the request, not through the outbox, which would store the code as plain text; if sending fails, the code is deleted and the answer is 503 |
 | One account per email | Signing in by any method with a verified email already in use signs into that account and links the new identity to it (AUTH-09). Unverified emails never link. Apple "Hide my email" relay addresses match nothing, so they create a new account |
 | Status | Suspended: sign-in refused (403 `account_suspended`); sessions ended (their requests get 401 `unauthenticated`). Deleted: sign-in restores with `restored: true` |
 | Onboarding gate | Until age, handle and name are set, only onboarding endpoints work; others 403 `onboarding_required` |
 | Logout | Ends the session and deletes the device row linked to it, so the phone stops receiving pushes |
-| Review account | If `REVIEW_ACCOUNT_EMAIL` and secret `REVIEW_ACCOUNT_CODE` are set, that email accepts that fixed code and no email is sent; rate limits still apply |
+| Review account | If `REVIEW_ACCOUNT_EMAIL` and secret `REVIEW_ACCOUNT_CODE` are set, that email accepts that fixed 6-digit code and no email is sent. The rest is the same: the code must be asked for, lasts 10 minutes and allows 5 wrong tries, and rate limits still apply |
 
 ## 10. Authorization
 
@@ -583,7 +583,7 @@ Already covered elsewhere: tokens and sessions (9), authorization (10), validati
 | Services | docker-compose with Postgres; an S3-compatible store joins in Phase 3 (MinIO was the first choice; check it still publishes images) | Presigned POST uploads must work locally as on S3 | LocalStack; a real dev bucket |
 | Postgres | 17 everywhere: compose, tests, Neon | Same behaviour in every environment | Mixed versions (tests used 16) |
 | Queue, schedules, email, push | In-process; emails and pushes printed to the log | No AWS needed | — |
-| Signing in | Email code shown in the log; `make token HANDLE=…` prints an access token | No Google/Apple setup for daily work | — |
+| Signing in | Email code shown in the log; `make token EMAIL=…` prints an access token, creating the account if needed; dev only | No Google/Apple setup for daily work | — |
 | Hot reload | air | Fast feedback | Manual restarts |
 
 **Pinned tools:** oapi-codegen and air through the `go.mod` `tool` directive (`go tool …`); goose as a library only, because its command would add over 60 modules, so `make migrate-new` is a few lines of shell; sqlc and golangci-lint as pinned Docker images via the Makefile; Go through the `toolchain` line.

@@ -92,6 +92,33 @@ func TestLoadAppVersions(t *testing.T) {
 	require.ErrorContains(t, err, "IOS_MIN_VERSION is above IOS_LATEST_VERSION")
 }
 
+func TestLoadEmailSettings(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct{ from, email, code, want string }{
+		"with a name":   {"Sangh <login@example.com>", "review@example.com", "012345", ""},
+		"unset":         {"", "", "", ""},
+		"bad addresses": {"login", "review", "012345", "MAIL_FROM is not an email address\nREVIEW_ACCOUNT_EMAIL is not an email address"},
+		"no code":       {"", "review@example.com", "", "REVIEW_ACCOUNT_EMAIL and REVIEW_ACCOUNT_CODE must be set together"},
+		"no email":      {"", "", "012345", "REVIEW_ACCOUNT_EMAIL and REVIEW_ACCOUNT_CODE must be set together"},
+		"long code":     {"", "review@example.com", "0123456", "REVIEW_ACCOUNT_CODE is not 6 digits"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c, err := load(t.Context(), map[string]string{
+				"APP_ENV": "dev", "JWT_KEY": testKey("a"), "DATABASE_URL": localDB,
+				"MAIL_FROM": tc.from, "REVIEW_ACCOUNT_EMAIL": tc.email, "REVIEW_ACCOUNT_CODE": tc.code,
+			}, missingFile(t), noSSM(t))
+			if tc.want != "" {
+				require.EqualError(t, err, tc.want)
+				return
+			}
+			require.NoError(t, err)
+			require.True(t, c.AllowsDevToken())
+			require.Equal(t, tc.code, c.ReviewAccountCode.Reveal())
+		})
+	}
+}
+
 func TestLoadListsEveryProblem(t *testing.T) {
 	t.Parallel()
 	short := base64.StdEncoding.EncodeToString([]byte("too-short"))
@@ -107,8 +134,8 @@ func TestLoadListsEveryProblem(t *testing.T) {
 	t.Logf("printed as:\n%v", err)
 
 	lines := strings.Split(err.Error(), "\n")
-	require.Len(t, lines, 8)
-	for i, prefix := range []string{"LOG_LEVEL: ", "LOG_FORMAT: ", "JWT_KEY: ", "JWT_KEY_PREVIOUS: ", "DATABASE_URL ", "ORIGIN_SECRET ", "INTERNAL_SECRET ", "QUEUE_URL "} {
+	require.Len(t, lines, 9)
+	for i, prefix := range []string{"LOG_LEVEL: ", "LOG_FORMAT: ", "JWT_KEY: ", "JWT_KEY_PREVIOUS: ", "DATABASE_URL ", "ORIGIN_SECRET ", "INTERNAL_SECRET ", "QUEUE_URL ", "MAIL_FROM "} {
 		require.True(t, strings.HasPrefix(lines[i], prefix), lines[i])
 	}
 	require.NotContains(t, err.Error(), "hunter2")
@@ -178,7 +205,7 @@ func TestLoadSecretsFromSSM(t *testing.T) {
 			var asked Environment
 			c, err := load(t.Context(), vars, missingFile(t), func(_ context.Context, e Environment) (map[string]string, error) {
 				asked = e
-				return map[string]string{"APP_ENV": "dev", "JWT_KEY": testKey("b"), "ORIGIN_SECRET": headerSecret + "\n", "INTERNAL_SECRET": headerSecret, "DATABASE_URL": remoteDB, "QUEUE_URL": queueURL}, nil
+				return map[string]string{"APP_ENV": "dev", "JWT_KEY": testKey("b"), "ORIGIN_SECRET": headerSecret + "\n", "INTERNAL_SECRET": headerSecret, "DATABASE_URL": remoteDB, "QUEUE_URL": queueURL, "MAIL_FROM": "login@example.com"}, nil
 			})
 			require.NoError(t, err)
 			require.Equal(t, e, asked)
@@ -219,7 +246,7 @@ func TestShortSecretsRefusedWhenDeployed(t *testing.T) {
 	t.Parallel()
 	_, err := load(t.Context(), map[string]string{
 		"APP_ENV": "production", "JWT_KEY": testKey("a"), "ORIGIN_SECRET": headerSecret[1:],
-		"ORIGIN_SECRET_PREVIOUS": headerSecret[1:], "INTERNAL_SECRET": headerSecret[1:], "DATABASE_URL": remoteDB, "QUEUE_URL": queueURL,
+		"ORIGIN_SECRET_PREVIOUS": headerSecret[1:], "INTERNAL_SECRET": headerSecret[1:], "DATABASE_URL": remoteDB, "QUEUE_URL": queueURL, "MAIL_FROM": "login@example.com",
 	}, missingFile(t), ssmReturns(nil))
 	require.EqualError(t, err, "ORIGIN_SECRET needs at least 32 characters in production\n"+
 		"ORIGIN_SECRET_PREVIOUS needs at least 32 characters in production\n"+

@@ -17,6 +17,15 @@ make check   # everything CI runs
 
 Check that it answers with `curl -i localhost:8080/healthz`.
 
+To sign in, ask for a code and read it from the API's log:
+
+```sh
+curl localhost:8080/auth/email/start -H 'Content-Type: application/json' -d '{"email":"asha@example.com"}'
+curl localhost:8080/auth/email/verify -H 'Content-Type: application/json' -d '{"email":"asha@example.com","code":"<code>"}'
+```
+
+`make token EMAIL=asha@example.com` skips the code and prints an access token.
+
 Settings are read from `.env`, which `make setup` copies from [.env.example](.env.example). `make keys` prints a new signing key.
 
 The API is described in [api/openapi.yaml](api/openapi.yaml), a copy of a release of [api-spec](https://github.com/sangh-social/api-spec). To change it, release a new version there, then run `make spec V=<version>` here.

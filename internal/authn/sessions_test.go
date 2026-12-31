@@ -11,22 +11,29 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sangh-social/monolith-backend/internal/platform/caller"
+	"github.com/sangh-social/monolith-backend/internal/platform/config"
 	"github.com/sangh-social/monolith-backend/internal/platform/db"
 	"github.com/sangh-social/monolith-backend/internal/platform/logging"
+	"github.com/sangh-social/monolith-backend/internal/platform/ratelimit"
 	"github.com/sangh-social/monolith-backend/internal/platform/testdb"
 )
 
 type fixture struct {
 	*Service
-	time time.Time
-	logs *bytes.Buffer
+	time  time.Time
+	logs  *bytes.Buffer
+	inbox *inbox
 }
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
-	f := &fixture{time: noon, logs: &bytes.Buffer{}}
+	f := &fixture{time: noon, logs: &bytes.Buffer{}, inbox: &inbox{}}
 	log := logging.New(f.logs, slog.LevelDebug, "json", "test")
-	f.Service = New(testdb.New(t), func() time.Time { return f.time }, log, newKey, oldKey)
+	d, now := testdb.New(t), func() time.Time { return f.time }
+	f.Service = New(Deps{
+		DB: d, Now: now, Log: log, Limiter: ratelimit.New(d, now, ratelimit.DefaultRules()), Mailer: f.inbox,
+		Key: newKey, PreviousKey: oldKey, ReviewEmail: reviewer, ReviewCode: config.NewSecret(reviewCode),
+	})
 	return f
 }
 
@@ -38,12 +45,12 @@ func (f *fixture) exec(t *testing.T, sql string, args ...any) {
 	require.NoError(t, err)
 }
 
-// user adds an account. Signing up arrives with B9.
+// user signs up a new account.
 func (f *fixture) user(t *testing.T) uuid.UUID {
 	t.Helper()
-	id := uuid.New()
-	f.exec(t, "INSERT INTO authn.users (id) VALUES ($1)", id)
-	return id
+	result, err := f.SignInForDev(t.Context(), uuid.NewString()+"@example.com")
+	require.NoError(t, err)
+	return result.User.ID
 }
 
 func (f *fixture) start(t *testing.T, user uuid.UUID) Tokens {
@@ -290,5 +297,5 @@ func TestCleanSessions(t *testing.T) {
 	f.wait(time.Second)
 	require.Equal(t, 1, clean(), "the one that signed out")
 	f.wait(30 * 24 * time.Hour)
-	require.Equal(t, 1, clean(), "the one that expired")
+	require.Equal(t, 2, clean(), "the ones that expired, one of them from signing up")
 }
