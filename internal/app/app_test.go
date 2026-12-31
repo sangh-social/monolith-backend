@@ -41,7 +41,10 @@ func newServer(t *testing.T, database *db.DB, internal string) testServer {
 		AndroidMinVersion: appVersion(t, "1.2.0"), AndroidLatestVersion: appVersion(t, "1.4.0"),
 		IOSMinVersion: appVersion(t, "1.3.0"), IOSLatestVersion: appVersion(t, "1.4.1"),
 	}
-	app, err := API(cfg, logging.New(logs, slog.LevelDebug, "json", version), version, database)
+	log := logging.New(logs, slog.LevelDebug, "json", version)
+	mailer, err := NewMailer(t.Context(), cfg, log)
+	require.NoError(t, err)
+	app, err := API(cfg, log, version, database, mailer)
 	require.NoError(t, err)
 	return testServer{app, logs}
 }
@@ -118,7 +121,7 @@ func TestHealth(t *testing.T) {
 
 // throughCloudFront returns the headers of a request that CloudFront passed on.
 func throughCloudFront(platform, version string) map[string]string {
-	return map[string]string{"X-Origin-Secret": originSecret, "X-Platform": platform, "X-App-Version": version}
+	return map[string]string{"X-Origin-Secret": originSecret, "X-Platform": platform, "X-App-Version": version, "CloudFront-Viewer-Address": "203.0.113.7:4711"}
 }
 
 func TestAppConfig(t *testing.T) {
@@ -161,9 +164,8 @@ func TestBadRequestListsEveryField(t *testing.T) {
 
 func TestNotBuiltYet(t *testing.T) {
 	t.Parallel()
-	d := testdb.New(t)
-	s := newServer(t, d, internalSecret)
-	_, tokens := signIn(t, d)
+	s := newServer(t, testdb.New(t), internalSecret)
+	_, tokens := signIn(t, s, "asha@example.com")
 	for _, req := range [][3]string{
 		{http.MethodGet, "/me", ""},
 		{http.MethodPatch, "/me", `{"name":"Asha"}`},

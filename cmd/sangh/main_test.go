@@ -21,6 +21,7 @@ func TestRunRejectsBadArguments(t *testing.T) {
 		"none":                    nil,
 		"unknown":                 {"nope"},
 		"too many":                {"version", "extra"},
+		"no token email":          {"token"},
 		"no migrate command":      {"migrate"},
 		"unknown migrate command": {"migrate", "sideways"},
 	} {

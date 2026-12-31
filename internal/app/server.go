@@ -50,14 +50,6 @@ func (notBuilt) SignInWithApple(context.Context, api.SignInWithAppleRequestObjec
 	return nil, apperr.NotFound()
 }
 
-func (notBuilt) StartEmailSignIn(context.Context, api.StartEmailSignInRequestObject) (api.StartEmailSignInResponseObject, error) {
-	return nil, apperr.NotFound()
-}
-
-func (notBuilt) VerifyEmailSignIn(context.Context, api.VerifyEmailSignInRequestObject) (api.VerifyEmailSignInResponseObject, error) {
-	return nil, apperr.NotFound()
-}
-
 func (notBuilt) SignInWithGoogle(context.Context, api.SignInWithGoogleRequestObject) (api.SignInWithGoogleResponseObject, error) {
 	return nil, apperr.NotFound()
 }

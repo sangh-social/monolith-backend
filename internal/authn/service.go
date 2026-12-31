@@ -6,19 +6,47 @@ import (
 	"github.com/sangh-social/monolith-backend/internal/platform/clock"
 	"github.com/sangh-social/monolith-backend/internal/platform/config"
 	"github.com/sangh-social/monolith-backend/internal/platform/db"
+	"github.com/sangh-social/monolith-backend/internal/platform/mail"
+	"github.com/sangh-social/monolith-backend/internal/platform/ratelimit"
 )
+
+// Deps is what the module needs from the rest of the program.
+type Deps struct {
+	DB      *db.DB
+	Now     clock.Clock
+	Log     *slog.Logger
+	Limiter *ratelimit.Limiter
+	Mailer  mail.Mailer
+
+	// Key signs access tokens. Ones signed with PreviousKey are still accepted, so
+	// the key can change without signing everyone out. PreviousKey may be unset.
+	Key         config.Key
+	PreviousKey config.Key
+
+	// ReviewEmail signs in with ReviewCode and gets no email, because the people
+	// who review the app for the stores cannot read our inbox. Both may be unset.
+	ReviewEmail string
+	ReviewCode  config.Secret
+}
 
 // Service is the module's public API.
 type Service struct {
-	db     *db.DB
-	now    clock.Clock
-	log    *slog.Logger
-	signer signer
+	db      *db.DB
+	now     clock.Clock
+	log     *slog.Logger
+	limiter *ratelimit.Limiter
+	mailer  mail.Mailer
+	signer  signer
+	codes   codeHasher
+	review  reviewAccount
 }
 
-// New returns the module. Access tokens are signed with key; ones signed with
-// previousKey are still accepted, so the key can change without signing everyone
-// out. previousKey may be unset.
-func New(database *db.DB, now clock.Clock, log *slog.Logger, key, previousKey config.Key) *Service {
-	return &Service{db: database, now: now, log: log, signer: newSigner(now, key, previousKey)}
+// New returns the module.
+func New(d Deps) *Service {
+	return &Service{
+		db: d.DB, now: d.Now, log: d.Log, limiter: d.Limiter, mailer: d.Mailer,
+		signer: newSigner(d.Now, d.Key, d.PreviousKey),
+		codes:  newCodeHasher(d.Key),
+		review: reviewAccount{email: cleanEmail(d.ReviewEmail), code: d.ReviewCode.Reveal()},
+	}
 }

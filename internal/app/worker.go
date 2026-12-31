@@ -108,13 +108,13 @@ func Worker(ctx context.Context, cfg config.Config, log *slog.Logger, version st
 	// Modules' handlers are registered here, and in the API, from the first module
 	// that has one.
 	jobs := outbox.New(database, queue, clock.System, log)
-	accounts := authn.New(database, clock.System, log, cfg.JWTKey, cfg.JWTKeyPrevious)
-	return newWorker(jobs, delay, sweepSteps(jobs, database, clock.System, accounts), log, version), nil
+	limiter := ratelimit.New(database, clock.System, ratelimit.DefaultRules())
+	accounts := newAccounts(cfg, log, database, limiter, nil) // the worker sends no email
+	return newWorker(jobs, delay, sweepSteps(jobs, database, clock.System, limiter, accounts), log, version), nil
 }
 
 // sweepSteps lists the daily sweep. Each module adds a step for its own tables.
-func sweepSteps(jobs *outbox.Outbox, database *db.DB, now clock.Clock, accounts *authn.Service) []sweepStep {
-	limiter := ratelimit.New(database, now, ratelimit.DefaultRules())
+func sweepSteps(jobs *outbox.Outbox, database *db.DB, now clock.Clock, limiter *ratelimit.Limiter, accounts *authn.Service) []sweepStep {
 	return []sweepStep{
 		{"events_given_up", jobs.GiveUp}, // first, so they are not resent
 		{"events_resent", jobs.Resend},
@@ -124,6 +124,7 @@ func sweepSteps(jobs *outbox.Outbox, database *db.DB, now clock.Clock, accounts 
 		}},
 		{"rate_limits_deleted", limiter.Clean},
 		{"sessions_deleted", accounts.CleanSessions},
+		{"login_codes_deleted", accounts.CleanLoginCodes},
 	}
 }
 

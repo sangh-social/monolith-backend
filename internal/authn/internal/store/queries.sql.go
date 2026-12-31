@@ -33,6 +33,65 @@ func (q *Queries) ActiveSession(ctx context.Context, arg ActiveSessionParams) (u
 	return id, err
 }
 
+const countWrongTry = `-- name: CountWrongTry :exec
+UPDATE authn.login_codes SET attempts = attempts + 1 WHERE id = $1
+`
+
+func (q *Queries) CountWrongTry(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, countWrongTry, id)
+	return err
+}
+
+const createIdentity = `-- name: CreateIdentity :exec
+INSERT INTO authn.auth_identities (id, user_id, provider, provider_id, verified_email, created_at)
+VALUES ($1, $2, $3, $4, $5, $6)
+`
+
+type CreateIdentityParams struct {
+	ID            uuid.UUID
+	UserID        uuid.UUID
+	Provider      string
+	ProviderID    string
+	VerifiedEmail *string
+	Now           time.Time
+}
+
+func (q *Queries) CreateIdentity(ctx context.Context, arg CreateIdentityParams) error {
+	_, err := q.db.Exec(ctx, createIdentity,
+		arg.ID,
+		arg.UserID,
+		arg.Provider,
+		arg.ProviderID,
+		arg.VerifiedEmail,
+		arg.Now,
+	)
+	return err
+}
+
+const createLoginCode = `-- name: CreateLoginCode :exec
+INSERT INTO authn.login_codes (id, email_hash, code_hash, expires_at, created_at)
+VALUES ($1, $2, $3, $4, $5)
+`
+
+type CreateLoginCodeParams struct {
+	ID        uuid.UUID
+	EmailHash []byte
+	CodeHash  []byte
+	ExpiresAt time.Time
+	Now       time.Time
+}
+
+func (q *Queries) CreateLoginCode(ctx context.Context, arg CreateLoginCodeParams) error {
+	_, err := q.db.Exec(ctx, createLoginCode,
+		arg.ID,
+		arg.EmailHash,
+		arg.CodeHash,
+		arg.ExpiresAt,
+		arg.Now,
+	)
+	return err
+}
+
 const createSession = `-- name: CreateSession :exec
 INSERT INTO authn.sessions (id, user_id, refresh_token_hash, expires_at, created_at)
 VALUES ($1, $2, $3, $4, $5)
@@ -55,6 +114,47 @@ func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) er
 		arg.Now,
 	)
 	return err
+}
+
+const createUser = `-- name: CreateUser :exec
+INSERT INTO authn.users (id, created_at) VALUES ($1, $2)
+`
+
+type CreateUserParams struct {
+	ID  uuid.UUID
+	Now time.Time
+}
+
+func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) error {
+	_, err := q.db.Exec(ctx, createUser, arg.ID, arg.Now)
+	return err
+}
+
+const deleteLoginCode = `-- name: DeleteLoginCode :exec
+DELETE FROM authn.login_codes WHERE id = $1
+`
+
+func (q *Queries) DeleteLoginCode(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteLoginCode, id)
+	return err
+}
+
+const deleteOldLoginCodes = `-- name: DeleteOldLoginCodes :execrows
+DELETE FROM authn.login_codes
+WHERE id IN (SELECT o.id FROM authn.login_codes o WHERE o.expires_at < $1 LIMIT $2)
+`
+
+type DeleteOldLoginCodesParams struct {
+	ExpiredBefore time.Time
+	PageSize      int32
+}
+
+func (q *Queries) DeleteOldLoginCodes(ctx context.Context, arg DeleteOldLoginCodesParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteOldLoginCodes, arg.ExpiredBefore, arg.PageSize)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const deleteOldSessions = `-- name: DeleteOldSessions :execrows
@@ -100,6 +200,37 @@ func (q *Queries) EndSession(ctx context.Context, arg EndSessionParams) error {
 	return err
 }
 
+const identities = `-- name: Identities :many
+SELECT provider, verified_email FROM authn.auth_identities
+WHERE user_id = $1
+ORDER BY created_at, id
+`
+
+type IdentitiesRow struct {
+	Provider      string
+	VerifiedEmail *string
+}
+
+func (q *Queries) Identities(ctx context.Context, userID uuid.UUID) ([]IdentitiesRow, error) {
+	rows, err := q.db.Query(ctx, identities, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []IdentitiesRow{}
+	for rows.Next() {
+		var i IdentitiesRow
+		if err := rows.Scan(&i.Provider, &i.VerifiedEmail); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockActiveSession = `-- name: LockActiveSession :one
 SELECT s.user_id, s.refresh_token_hash, s.previous_hash, s.rotated_at FROM authn.sessions s
 JOIN authn.users u ON u.id = s.user_id
@@ -131,6 +262,83 @@ func (q *Queries) LockActiveSession(ctx context.Context, arg LockActiveSessionPa
 	return i, err
 }
 
+const lockEmail = `-- name: LockEmail :exec
+SELECT pg_advisory_xact_lock(hashtextextended('authn.email:' || $1::text, 0))
+`
+
+// Until the transaction ends, others that lock the same email wait. It stops two
+// sign-ins at once from creating two accounts for one email.
+func (q *Queries) LockEmail(ctx context.Context, email string) error {
+	_, err := q.db.Exec(ctx, lockEmail, email)
+	return err
+}
+
+const lockNewestLoginCode = `-- name: LockNewestLoginCode :one
+SELECT id, code_hash, attempts, expires_at, used_at FROM authn.login_codes
+WHERE email_hash = $1
+ORDER BY created_at DESC, id DESC LIMIT 1
+FOR UPDATE
+`
+
+type LockNewestLoginCodeRow struct {
+	ID        uuid.UUID
+	CodeHash  []byte
+	Attempts  int16
+	ExpiresAt time.Time
+	UsedAt    *time.Time
+}
+
+// The lock makes guesses sent at the same time take turns, so each one counts.
+func (q *Queries) LockNewestLoginCode(ctx context.Context, emailHash []byte) (LockNewestLoginCodeRow, error) {
+	row := q.db.QueryRow(ctx, lockNewestLoginCode, emailHash)
+	var i LockNewestLoginCodeRow
+	err := row.Scan(
+		&i.ID,
+		&i.CodeHash,
+		&i.Attempts,
+		&i.ExpiresAt,
+		&i.UsedAt,
+	)
+	return i, err
+}
+
+const lockUser = `-- name: LockUser :one
+SELECT id, handle, name, bio, photo_media_id, provider_photo_url, status, age_confirmed_at, handle_changed_at, onboarded_at, deleted_at, created_at FROM authn.users WHERE id = $1 FOR NO KEY UPDATE
+`
+
+func (q *Queries) LockUser(ctx context.Context, id uuid.UUID) (AuthnUser, error) {
+	row := q.db.QueryRow(ctx, lockUser, id)
+	var i AuthnUser
+	err := row.Scan(
+		&i.ID,
+		&i.Handle,
+		&i.Name,
+		&i.Bio,
+		&i.PhotoMediaID,
+		&i.ProviderPhotoUrl,
+		&i.Status,
+		&i.AgeConfirmedAt,
+		&i.HandleChangedAt,
+		&i.OnboardedAt,
+		&i.DeletedAt,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const newestLoginCodeTime = `-- name: NewestLoginCodeTime :one
+SELECT created_at FROM authn.login_codes
+WHERE email_hash = $1
+ORDER BY created_at DESC, id DESC LIMIT 1
+`
+
+func (q *Queries) NewestLoginCodeTime(ctx context.Context, emailHash []byte) (time.Time, error) {
+	row := q.db.QueryRow(ctx, newestLoginCodeTime, emailHash)
+	var created_at time.Time
+	err := row.Scan(&created_at)
+	return created_at, err
+}
+
 const replaceRefreshToken = `-- name: ReplaceRefreshToken :exec
 UPDATE authn.sessions
 SET refresh_token_hash = $1, expires_at = $2
@@ -148,6 +356,31 @@ type ReplaceRefreshTokenParams struct {
 func (q *Queries) ReplaceRefreshToken(ctx context.Context, arg ReplaceRefreshTokenParams) error {
 	_, err := q.db.Exec(ctx, replaceRefreshToken, arg.RefreshTokenHash, arg.ExpiresAt, arg.ID)
 	return err
+}
+
+const restoreUser = `-- name: RestoreUser :one
+UPDATE authn.users SET status = 'active', deleted_at = NULL WHERE id = $1
+RETURNING id, handle, name, bio, photo_media_id, provider_photo_url, status, age_confirmed_at, handle_changed_at, onboarded_at, deleted_at, created_at
+`
+
+func (q *Queries) RestoreUser(ctx context.Context, id uuid.UUID) (AuthnUser, error) {
+	row := q.db.QueryRow(ctx, restoreUser, id)
+	var i AuthnUser
+	err := row.Scan(
+		&i.ID,
+		&i.Handle,
+		&i.Name,
+		&i.Bio,
+		&i.PhotoMediaID,
+		&i.ProviderPhotoUrl,
+		&i.Status,
+		&i.AgeConfirmedAt,
+		&i.HandleChangedAt,
+		&i.OnboardedAt,
+		&i.DeletedAt,
+		&i.CreatedAt,
+	)
+	return i, err
 }
 
 const rotateRefreshToken = `-- name: RotateRefreshToken :exec
@@ -172,4 +405,48 @@ func (q *Queries) RotateRefreshToken(ctx context.Context, arg RotateRefreshToken
 		arg.ID,
 	)
 	return err
+}
+
+const useLoginCode = `-- name: UseLoginCode :exec
+UPDATE authn.login_codes SET used_at = $1::timestamptz WHERE id = $2
+`
+
+type UseLoginCodeParams struct {
+	Now time.Time
+	ID  uuid.UUID
+}
+
+func (q *Queries) UseLoginCode(ctx context.Context, arg UseLoginCodeParams) error {
+	_, err := q.db.Exec(ctx, useLoginCode, arg.Now, arg.ID)
+	return err
+}
+
+const userByIdentity = `-- name: UserByIdentity :one
+SELECT user_id FROM authn.auth_identities
+WHERE provider = $1 AND provider_id = $2
+`
+
+type UserByIdentityParams struct {
+	Provider   string
+	ProviderID string
+}
+
+func (q *Queries) UserByIdentity(ctx context.Context, arg UserByIdentityParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, userByIdentity, arg.Provider, arg.ProviderID)
+	var user_id uuid.UUID
+	err := row.Scan(&user_id)
+	return user_id, err
+}
+
+const userByVerifiedEmail = `-- name: UserByVerifiedEmail :one
+SELECT user_id FROM authn.auth_identities
+WHERE verified_email = $1::citext
+ORDER BY created_at, id LIMIT 1
+`
+
+func (q *Queries) UserByVerifiedEmail(ctx context.Context, email string) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, userByVerifiedEmail, email)
+	var user_id uuid.UUID
+	err := row.Scan(&user_id)
+	return user_id, err
 }

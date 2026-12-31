@@ -45,3 +45,65 @@ WHERE id IN (
   WHERE o.expires_at < @ended_before OR o.revoked_at < @ended_before
   LIMIT @page_size
 );
+
+-- name: LockEmail :exec
+-- Until the transaction ends, others that lock the same email wait. It stops two
+-- sign-ins at once from creating two accounts for one email.
+SELECT pg_advisory_xact_lock(hashtextextended('authn.email:' || @email::text, 0));
+
+-- name: NewestLoginCodeTime :one
+SELECT created_at FROM authn.login_codes
+WHERE email_hash = @email_hash
+ORDER BY created_at DESC, id DESC LIMIT 1;
+
+-- name: CreateLoginCode :exec
+INSERT INTO authn.login_codes (id, email_hash, code_hash, expires_at, created_at)
+VALUES (@id, @email_hash, @code_hash, @expires_at, @now);
+
+-- name: LockNewestLoginCode :one
+-- The lock makes guesses sent at the same time take turns, so each one counts.
+SELECT id, code_hash, attempts, expires_at, used_at FROM authn.login_codes
+WHERE email_hash = @email_hash
+ORDER BY created_at DESC, id DESC LIMIT 1
+FOR UPDATE;
+
+-- name: CountWrongTry :exec
+UPDATE authn.login_codes SET attempts = attempts + 1 WHERE id = @id;
+
+-- name: UseLoginCode :exec
+UPDATE authn.login_codes SET used_at = @now::timestamptz WHERE id = @id;
+
+-- name: DeleteLoginCode :exec
+DELETE FROM authn.login_codes WHERE id = @id;
+
+-- name: DeleteOldLoginCodes :execrows
+DELETE FROM authn.login_codes
+WHERE id IN (SELECT o.id FROM authn.login_codes o WHERE o.expires_at < @expired_before LIMIT @page_size);
+
+-- name: UserByIdentity :one
+SELECT user_id FROM authn.auth_identities
+WHERE provider = @provider AND provider_id = @provider_id;
+
+-- name: UserByVerifiedEmail :one
+SELECT user_id FROM authn.auth_identities
+WHERE verified_email = @email::citext
+ORDER BY created_at, id LIMIT 1;
+
+-- name: CreateIdentity :exec
+INSERT INTO authn.auth_identities (id, user_id, provider, provider_id, verified_email, created_at)
+VALUES (@id, @user_id, @provider, @provider_id, @verified_email, @now);
+
+-- name: CreateUser :exec
+INSERT INTO authn.users (id, created_at) VALUES (@id, @now);
+
+-- name: LockUser :one
+SELECT * FROM authn.users WHERE id = @id FOR NO KEY UPDATE;
+
+-- name: RestoreUser :one
+UPDATE authn.users SET status = 'active', deleted_at = NULL WHERE id = @id
+RETURNING *;
+
+-- name: Identities :many
+SELECT provider, verified_email FROM authn.auth_identities
+WHERE user_id = @user_id
+ORDER BY created_at, id;

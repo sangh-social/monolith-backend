@@ -38,7 +38,7 @@ The `draft` branch holds the first version of the backend, written before the st
 | Done | Task | Scope | Topics and requirements | Done when |
 | --- | --- | --- | --- | --- |
 | [x] | **B8 Sessions** | Access and refresh tokens, key rotation, 60 s refresh grace, session check on every request, logout. As the first module, it also adds the import test for module boundaries | 6, 9; AUTH-06 | Reusing an old refresh token after the grace period ends the session |
-| [ ] | **B9 Email-code sign-in** | Send and verify codes, mailer (log and SES), HMAC of the email, review account, `make token` | 9, 13, 16; AUTH-02 | Full sign-in works with curl, with the code read from the log |
+| [x] | **B9 Email-code sign-in** | Send and verify codes, mailer (log and SES), HMAC of the email, review account, `make token` | 9, 13, 16; AUTH-02 | Full sign-in works with curl, with the code read from the log |
 | [ ] | **B10 Google and Apple sign-in** | Token and nonce checks, linking by verified email, encrypted Apple refresh token | 9, 16; AUTH-01, AUTH-09 | Tests with locally signed tokens pass, including linking and refused tokens |
 | [ ] | **B11 Onboarding, profile, deletion** | Age, handle, name and bio, onboarding gate, devices, delete and restore, Apple revoke | 9, 11; AUTH-03, 04, 05, 08, 10 | Sign up, onboard, delete and return works end to end through the API |
 | [ ] | **B12 Staging deployment** | `sangh-infra` Terraform for staging, Neon, deploy pipeline, smoke test, CloudWatch metrics, alarms, runbooks. See the notes from B3. Both Lambda roles need `ssm:GetParametersByPath` and decryption on `/sangh/<env>/`; the migrator login must be stored outside that path, where the Lambdas cannot read it | 15, 16, 18, 19 | Merging to `staging` deploys, and `/healthz` answers over the internet |
@@ -91,6 +91,13 @@ What B3 left in place, and what each task must add to it:
 - **B11:** the onboarding gate belongs with `Authenticate`: add `onboarded_at` to the `ActiveSession` query, so it stays one query. Registering a device must set `device_id` on the current session, or logout cannot delete the device. Deleting an account must also end all its sessions. `Authenticate` refuses them while it is deleted, but they would work again once it is restored. The same goes for suspending (Phase 6).
 - **Every new module:** add it to `uses` in `internal/app/imports_test.go`, with the modules it may import. In `internal/app/server.go`, embed its `Handlers` through an alias such as `authnHandlers`, because embedded types need different names.
 - **Every endpoint:** it needs a session unless the spec gives it `security: []`. Wrap times in `api.Time`, which writes the three decimals.
+
+**Notes from B9 for later tasks**
+
+- **B10:** call `signIn` in `internal/authn/signin.go` with an `identity`, inside `InTx`, then `logNew` after the commit. It links by verified email, restores deleted accounts and refuses suspended ones. Leave `verifiedEmail` empty when the provider has not verified it, and otherwise pass it through `cleanEmail`. The name and photo from the provider are not saved yet.
+- **B11:** `me` in `internal/authn/me.go` builds the profile, and `toAPI` in `handlers.go` its answer. Signing in restores the account by changing only its status, so if deletion clears the handle, name or age, it must clear `onboarded_at` too, or `ck_users_onboarded` refuses the restore.
+- **B12:** set `MAIL_FROM` on both functions, because the worker checks the same settings. Only the API needs `ses:SendEmail`. `REVIEW_ACCOUNT_CODE` goes under `/sangh/<env>/`. No real email has been sent yet: check one on staging, where the SES sandbox delivers only to verified addresses. A refused email logs only the SES error code, because its text can hold the address.
+- **A2, A3:** `make token EMAIL=…` gives an access token without a code; it lasts 15 minutes.
 
 B12 may be split: AWS infrastructure first, then the deploy pipeline. Profile photo upload waits for the media module in Phase 3.
 

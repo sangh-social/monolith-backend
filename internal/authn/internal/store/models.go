@@ -3,3 +3,24 @@
 //   sqlc v1.32.0
 
 package store
+
+import (
+	"time"
+
+	"github.com/google/uuid"
+)
+
+type AuthnUser struct {
+	ID               uuid.UUID
+	Handle           *string
+	Name             *string
+	Bio              *string
+	PhotoMediaID     *uuid.UUID
+	ProviderPhotoUrl *string
+	Status           string
+	AgeConfirmedAt   *time.Time
+	HandleChangedAt  *time.Time
+	OnboardedAt      *time.Time
+	DeletedAt        *time.Time
+	CreatedAt        time.Time
+}
