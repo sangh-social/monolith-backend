@@ -265,9 +265,9 @@ Schema change: `idempotency_keys` gains `request_hash`; `status` is dropped.
 | --- | --- | --- | --- |
 | Access token | JWT, 15 minutes, HS256; claims `sub`, `sid`, `iss`, `aud`, `iat`, `exp`; 30 s clock leeway | One program signs and checks | RS256/EdDSA (switch at the microservice split, when other services verify) |
 | Key rotation | Sign with `JWT_KEY`; verify with `JWT_KEY` or `JWT_KEY_PREVIOUS` | Rotation doesn't sign everyone out | Single key |
-| Refresh token | 32 random bytes as `sessionId.secret`; only SHA-256 stored | High entropy, so a plain hash is safe; a leak gives no usable tokens | JWT refresh tokens (not revocable) |
+| Refresh token | `sessionId.secret`, 32 bytes: random at sign-in, then HMAC-SHA256 of the secret before it, with a key derived from `JWT_KEY`; only SHA-256 stored | Repeating a refresh gives the same token, so it does not matter which request is handled last; high entropy, so a plain hash is safe; a leak of the database gives no usable tokens | A random secret each time (a late first request would replace the token the app has); JWT refresh tokens (not revocable) |
 | Rotation | New refresh token on every use; reuse of an old one ends the session | AUTH-06 | — |
-| Weak-network grace | The previous token's hash is kept for 60 s; reuse inside that window gets a fresh pair, later reuse ends the session; using it does not restart the 60 s; the app sends one refresh at a time | A lost refresh reply on weak 4G must not sign the user out | Strict reuse detection |
+| Weak-network grace | The previous token's hash is kept for 60 s; reuse inside that window gets the same new refresh token, later reuse ends the session; using it does not restart the 60 s; the app sends one refresh at a time | A lost refresh reply on weak 4G must not sign the user out | Strict reuse detection |
 | Lifetime | Sliding: each refresh sets expiry to now + 30 days | Active users stay signed in; idle 30 days signs out | Fixed 30 days from sign-in |
 | Per-request check | Every request loads session + user in one indexed query | Logout, suspension and deletion apply immediately; status and onboarding state are needed anyway | Stateless JWT (up to 15 min of stale access) |
 | Transport | `Authorization: Bearer` only | No CSRF surface | Cookies |

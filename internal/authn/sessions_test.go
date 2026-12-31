@@ -121,7 +121,7 @@ func TestRefreshAfterALostReply(t *testing.T) {
 	f.refresh(t, first.Refresh)
 	f.wait(30 * time.Second)
 	last := f.refresh(t, first.Refresh)
-	require.NotEqual(t, lost.Refresh, last.Refresh)
+	require.Equal(t, lost.Refresh, last.Refresh)
 	require.NotContains(t, f.logs.String(), "old refresh token used")
 
 	last = f.refresh(t, last.Refresh)
@@ -150,8 +150,7 @@ func TestReuseEndsTheSession(t *testing.T) {
 		"a wrong secret": func(t *testing.T, _ *fixture, first Tokens) (string, Tokens) {
 			id, _, ok := parseRefreshToken(first.Refresh)
 			require.True(t, ok)
-			wrong, _ := newRefreshToken(id)
-			return wrong, first
+			return refreshToken(id, newSecret()), first
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -177,12 +176,11 @@ func TestRefreshAtTheSameTime(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	first := f.start(t, f.user(t))
-	const n = 8
-	results := make([]Tokens, n)
-	errs := make([]error, n)
+	results := make([]Tokens, 8)
+	errs := make([]error, len(results))
 	ready := make(chan struct{})
 	var wg sync.WaitGroup
-	for i := range n {
+	for i := range results {
 		wg.Go(func() {
 			<-ready
 			results[i], errs[i] = f.Refresh(t.Context(), first.Refresh)
@@ -190,25 +188,43 @@ func TestRefreshAtTheSameTime(t *testing.T) {
 	}
 	close(ready)
 	wg.Wait()
-	for i := range n {
+	for i, r := range results {
 		require.NoError(t, errs[i])
+		require.Equal(t, results[0].Refresh, r.Refresh, "whichever reply arrives, the token works")
 	}
+	f.wait(15 * time.Minute)
+	f.requireSignedIn(t, f.refresh(t, results[0].Refresh))
+}
 
-	var current []byte
-	require.NoError(t, f.db.QueryRow(t.Context(), "SELECT refresh_token_hash FROM authn.sessions").Scan(&current))
-	matches := 0
-	for _, r := range results {
-		if _, hash, _ := parseRefreshToken(r.Refresh); bytes.Equal(hash, current) {
-			matches++
-		}
-	}
-	require.Equal(t, 1, matches, "one of them is the current token")
+// The app gives up on a refresh and repeats it, and the server handles the first
+// one last. The app has only the reply to the repeat.
+func TestStalledRefreshArrivesLate(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	first := f.start(t, f.user(t))
+	saved := f.refresh(t, first.Refresh)
+	f.wait(20 * time.Second)
+	f.refresh(t, first.Refresh)
+
+	f.wait(15 * time.Minute)
+	f.requireSignedIn(t, f.refresh(t, saved.Refresh))
+}
+
+func TestRepeatedRefreshAfterAKeyChange(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	first := f.start(t, f.user(t))
+	lost := f.refresh(t, first.Refresh)
+	f.signer = newSigner(f.now, oldKey, newKey)
+	last := f.refresh(t, first.Refresh)
+	require.NotEqual(t, lost.Refresh, last.Refresh)
+	f.requireSignedIn(t, f.refresh(t, last.Refresh))
 }
 
 func TestRefreshRefused(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	unknown, _ := newRefreshToken(uuid.New())
+	unknown := refreshToken(uuid.New(), newSecret())
 	for _, token := range []string{"", "x", unknown} {
 		_, err := f.Refresh(t.Context(), token)
 		require.ErrorIs(t, err, errUnauthenticated)

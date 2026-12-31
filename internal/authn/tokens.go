@@ -1,6 +1,7 @@
 package authn
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -27,15 +28,17 @@ const (
 	refreshTokenLen = 66
 )
 
-// signer makes and checks access tokens.
+// signer makes and checks access tokens, and makes the next refresh token.
 type signer struct {
-	now    clock.Clock
-	key    []byte
-	accept jwt.VerificationKeySet
+	now        clock.Clock
+	key        []byte
+	accept     jwt.VerificationKeySet
+	refreshKey []byte
 }
 
 func newSigner(now clock.Clock, key, previous config.Key) signer {
 	s := signer{now: now, key: key.Reveal()}
+	s.refreshKey = mac(s.key, []byte("refresh token")) // so no key has two uses
 	for _, k := range []config.Key{key, previous} {
 		if k.IsSet() { // an empty key would accept tokens that anyone can sign
 			s.accept.Keys = append(s.accept.Keys, k.Reveal())
@@ -92,15 +95,31 @@ func (s signer) check(token string) (userID, sessionID uuid.UUID, err error) {
 
 var tokenEncoding = base64.RawURLEncoding.Strict()
 
-// newRefreshToken returns "<session id>.<secret>" and the hash to store. The
-// secret is random and long, so a plain SHA-256 cannot be reversed.
-func newRefreshToken(sessionID uuid.UUID) (token string, hash []byte) {
+// newSecret returns the secret of a session's first refresh token.
+func newSecret() []byte {
 	secret := make([]byte, secretBytes)
 	_, _ = rand.Read(secret) // never fails: Go stops the program instead
-	return tokenEncoding.EncodeToString(sessionID[:]) + "." + tokenEncoding.EncodeToString(secret), hashSecret(secret)
+	return secret
 }
 
-func parseRefreshToken(token string) (sessionID uuid.UUID, hash []byte, ok bool) {
+// nextSecret returns the secret that replaces old. It is always the same one, so
+// when the app repeats a refresh, both replies carry the same token and it does
+// not matter which request the server handles last. Without the key, an old token
+// says nothing about the next.
+func (s signer) nextSecret(old []byte) []byte { return mac(s.refreshKey, old) }
+
+func mac(key, message []byte) []byte {
+	h := hmac.New(sha256.New, key)
+	_, _ = h.Write(message) // never fails
+	return h.Sum(nil)
+}
+
+// refreshToken returns "<session id>.<secret>".
+func refreshToken(sessionID uuid.UUID, secret []byte) string {
+	return tokenEncoding.EncodeToString(sessionID[:]) + "." + tokenEncoding.EncodeToString(secret)
+}
+
+func parseRefreshToken(token string) (sessionID uuid.UUID, secret []byte, ok bool) {
 	// The decoder skips line breaks, so without this a token has many spellings.
 	if len(token) != refreshTokenLen {
 		return uuid.Nil, nil, false
@@ -114,13 +133,15 @@ func parseRefreshToken(token string) (sessionID uuid.UUID, hash []byte, ok bool)
 	if err != nil {
 		return uuid.Nil, nil, false
 	}
-	secret, err := tokenEncoding.DecodeString(rest)
+	secret, err = tokenEncoding.DecodeString(rest)
 	if err != nil || len(secret) != secretBytes {
 		return uuid.Nil, nil, false
 	}
-	return sessionID, hashSecret(secret), true
+	return sessionID, secret, true
 }
 
+// hashSecret returns what the database stores. The secret is long and cannot be
+// guessed, so a plain SHA-256 cannot be reversed.
 func hashSecret(secret []byte) []byte {
 	sum := sha256.Sum256(secret)
 	return sum[:]

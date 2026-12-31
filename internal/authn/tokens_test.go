@@ -97,30 +97,31 @@ func TestAccessTokenRefused(t *testing.T) {
 
 func FuzzParseRefreshToken(f *testing.F) {
 	id := uuid.New()
-	token, _ := newRefreshToken(id)
+	token := refreshToken(id, newSecret())
 	for _, seed := range []string{token, "", ".", token + "x", token + ".", token[:len(token)-1], id.String() + ".x", token[:5] + "\n" + token[5:]} {
 		f.Add(seed)
 	}
 	f.Fuzz(func(t *testing.T, s string) {
-		id, hash, ok := parseRefreshToken(s)
-		if !ok {
-			require.Nil(t, hash)
-			return
+		if id, secret, ok := parseRefreshToken(s); ok {
+			require.Equal(t, s, refreshToken(id, secret), "each token has one spelling")
 		}
-		require.Len(t, hash, 32)
-		require.Equal(t, tokenEncoding.EncodeToString(id[:])+".", s[:23], "each session has one spelling")
 	})
 }
 
 func TestRefreshToken(t *testing.T) {
 	t.Parallel()
 	id := uuid.New()
-	token, hash := newRefreshToken(id)
-	gotID, gotHash, ok := parseRefreshToken(token)
+	secret := newSecret()
+	require.NotEqual(t, secret, newSecret())
+	gotID, gotSecret, ok := parseRefreshToken(refreshToken(id, secret))
 	require.True(t, ok)
 	require.Equal(t, id, gotID)
-	require.Equal(t, hash, gotHash)
+	require.Equal(t, secret, gotSecret)
 
-	other, _ := newRefreshToken(id)
-	require.NotEqual(t, token, other)
+	s := newSigner(at(noon), newKey, oldKey)
+	next := s.nextSecret(secret)
+	require.Len(t, next, secretBytes)
+	require.Equal(t, next, s.nextSecret(secret))
+	require.NotEqual(t, next, s.nextSecret(next))
+	require.NotEqual(t, next, newSigner(at(noon), oldKey, config.Key{}).nextSecret(secret), "it depends on the key")
 }

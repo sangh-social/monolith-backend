@@ -40,14 +40,14 @@ func (s *Service) StartSession(ctx context.Context, tx *db.Tx, userID uuid.UUID)
 		return Tokens{}, fmt.Errorf("make session id: %w", err)
 	}
 	now := s.now()
-	refresh, hash := newRefreshToken(id)
+	secret := newSecret()
 	err = store.New(tx).CreateSession(ctx, store.CreateSessionParams{
-		ID: id, UserID: userID, RefreshTokenHash: hash, ExpiresAt: now.Add(sessionTTL), Now: now,
+		ID: id, UserID: userID, RefreshTokenHash: hashSecret(secret), ExpiresAt: now.Add(sessionTTL), Now: now,
 	})
 	if err != nil {
 		return Tokens{}, fmt.Errorf("create session: %w", err)
 	}
-	return s.tokens(userID, id, refresh)
+	return s.tokens(userID, id, secret)
 }
 
 // Authenticate checks an access token and its session. The context it returns
@@ -69,15 +69,17 @@ func (s *Service) Authenticate(ctx context.Context, accessToken string) (context
 }
 
 // Refresh swaps a refresh token for new tokens (AUTH-06). The token before the
-// current one works for 60 more seconds, because the reply that replaced it may
-// have been lost. Any other old token was probably copied, so it ends the session.
-func (s *Service) Refresh(ctx context.Context, refreshToken string) (Tokens, error) {
-	id, hash, ok := parseRefreshToken(refreshToken)
+// current one works for 60 more seconds and gets the same new token again, because
+// the reply that carried it may have been lost. Any other old token was probably
+// copied, so it ends the session.
+func (s *Service) Refresh(ctx context.Context, token string) (Tokens, error) {
+	id, secret, ok := parseRefreshToken(token)
 	if !ok {
 		return Tokens{}, errUnauthenticated
 	}
+	next := s.signer.nextSecret(secret)
+	hash, nextHash := hashSecret(secret), hashSecret(next)
 	var userID uuid.UUID
-	var refresh string
 	var reused bool
 	err := s.db.InTx(ctx, func(tx *db.Tx) error {
 		reused = false
@@ -90,17 +92,16 @@ func (s *Service) Refresh(ctx context.Context, refreshToken string) (Tokens, err
 			return fmt.Errorf("lock session: %w", err)
 		}
 		userID = session.UserID
-		var newHash []byte
-		refresh, newHash = newRefreshToken(id)
 		expires := now.Add(sessionTTL)
 		switch {
 		case same(hash, session.RefreshTokenHash):
 			err = q.RotateRefreshToken(ctx, store.RotateRefreshTokenParams{
-				ID: id, RefreshTokenHash: newHash, ExpiresAt: expires, Now: &now,
+				ID: id, RefreshTokenHash: nextHash, ExpiresAt: expires, Now: &now,
 			})
 		case same(hash, session.PreviousHash) && session.RotatedAt != nil && now.Sub(*session.RotatedAt) <= refreshGrace:
+			// Already the current hash, unless JWT_KEY has just changed.
 			err = q.ReplaceRefreshToken(ctx, store.ReplaceRefreshTokenParams{
-				ID: id, RefreshTokenHash: newHash, ExpiresAt: expires,
+				ID: id, RefreshTokenHash: nextHash, ExpiresAt: expires,
 			})
 		default:
 			reused = true // reported after the commit, which an error would undo
@@ -118,7 +119,7 @@ func (s *Service) Refresh(ctx context.Context, refreshToken string) (Tokens, err
 		s.log.WarnContext(ctx, "old refresh token used, session ended", "session_id", id, "user_id", userID)
 		return Tokens{}, errUnauthenticated
 	}
-	return s.tokens(userID, id, refresh)
+	return s.tokens(userID, id, next)
 }
 
 // Logout ends the session of the current request.
@@ -149,12 +150,12 @@ func (s *Service) CleanSessions(ctx context.Context) (int, error) {
 	}
 }
 
-func (s *Service) tokens(userID, sessionID uuid.UUID, refresh string) (Tokens, error) {
+func (s *Service) tokens(userID, sessionID uuid.UUID, secret []byte) (Tokens, error) {
 	access, expires, err := s.signer.sign(userID, sessionID)
 	if err != nil {
 		return Tokens{}, fmt.Errorf("sign access token: %w", err)
 	}
-	return Tokens{Access: access, AccessExpiresAt: expires, Refresh: refresh}, nil
+	return Tokens{Access: access, AccessExpiresAt: expires, Refresh: refreshToken(sessionID, secret)}, nil
 }
 
 func same(a, b []byte) bool { return subtle.ConstantTimeCompare(a, b) == 1 }
