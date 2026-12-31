@@ -37,7 +37,7 @@ The `draft` branch holds the first version of the backend, written before the st
 
 | Done | Task | Scope | Topics and requirements | Done when |
 | --- | --- | --- | --- | --- |
-| [ ] | **B8 Sessions** | Access and refresh tokens, key rotation, 60 s refresh grace, session check on every request, logout. As the first module, it also adds the import test for module boundaries | 6, 9; AUTH-06 | Reusing an old refresh token after the grace period ends the session |
+| [x] | **B8 Sessions** | Access and refresh tokens, key rotation, 60 s refresh grace, session check on every request, logout. As the first module, it also adds the import test for module boundaries | 6, 9; AUTH-06 | Reusing an old refresh token after the grace period ends the session |
 | [ ] | **B9 Email-code sign-in** | Send and verify codes, mailer (log and SES), HMAC of the email, review account, `make token` | 9, 13, 16; AUTH-02 | Full sign-in works with curl, with the code read from the log |
 | [ ] | **B10 Google and Apple sign-in** | Token and nonce checks, linking by verified email, encrypted Apple refresh token | 9, 16; AUTH-01, AUTH-09 | Tests with locally signed tokens pass, including linking and refused tokens |
 | [ ] | **B11 Onboarding, profile, deletion** | Age, handle, name and bio, onboarding gate, devices, delete and restore, Apple revoke | 9, 11; AUTH-03, 04, 05, 08, 10 | Sign up, onboard, delete and return works end to end through the API |
@@ -83,6 +83,14 @@ What B3 left in place, and what each task must add to it:
 - **B9, B10:** call `limiter.Hit` or `HitIP` before the main transaction, never inside it. The rules are ready in `ratelimit/rules.go`. The key for an email is its HMAC, never the address.
 - **Every new limit:** add its rule to `ratelimit.Rules` with the feature. Search, invites and proposals are not there yet.
 - **The first create endpoint (Phase 2):** mark the `Idempotency-Key` header required in the spec, 1 to 64 characters, and list the 400, 409 and 422 answers. Check permission through `authz` before `idempotency.Run`, because a repeat skips the create and the user may have lost access. Then wrap the create in `Run`, first in the transaction. Give `idempotency.Hash` the path parameters as well as the body.
+
+**Notes from B8 for later tasks**
+
+- **B9, B10:** sign in with `authn`'s `StartSession(ctx, tx, userID)`, inside the transaction that finds or creates the account. It does not check the account's status, so refuse suspended accounts and restore deleted ones first.
+- **B9:** `signIn` in `internal/app/sessions_test.go` and `user` in `internal/authn/sessions_test.go` insert accounts with SQL. Use the real sign-in once it exists.
+- **B11:** the onboarding gate belongs with `Authenticate`: add `onboarded_at` to the `ActiveSession` query, so it stays one query. Registering a device must set `device_id` on the current session, or logout cannot delete the device. Deleting an account must also end all its sessions. `Authenticate` refuses them while it is deleted, but they would work again once it is restored. The same goes for suspending (Phase 6).
+- **Every new module:** add it to `uses` in `internal/app/imports_test.go`, with the modules it may import. In `internal/app/server.go`, embed its `Handlers` through an alias such as `authnHandlers`, because embedded types need different names.
+- **Every endpoint:** it needs a session unless the spec gives it `security: []`. Wrap times in `api.Time`, which writes the three decimals.
 
 B12 may be split: AWS infrastructure first, then the deploy pipeline. Profile photo upload waits for the media module in Phase 3.
 

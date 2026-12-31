@@ -12,7 +12,6 @@ import (
 	"net/url"
 	"path"
 	"strings"
-	"time"
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/gofiber/fiber/v3"
@@ -198,9 +197,9 @@ type Health struct {
 
 // Me The signed-in user's own profile, including private settings
 type Me struct {
-	AgeConfirmed bool      `json:"age_confirmed"`
-	Bio          *string   `json:"bio"`
-	CreatedAt    time.Time `json:"created_at"`
+	AgeConfirmed bool    `json:"age_confirmed"`
+	Bio          *string `json:"bio"`
+	CreatedAt    Time    `json:"created_at"`
 
 	// Email A verified email from one of the sign-in methods
 	Email *string `json:"email"`
@@ -209,7 +208,7 @@ type Me struct {
 	Handle *string `json:"handle"`
 
 	// HandleChangeableAt When the handle may next change; null if it may change now
-	HandleChangeableAt *time.Time         `json:"handle_changeable_at"`
+	HandleChangeableAt *Time              `json:"handle_changeable_at"`
 	Id                 openapi_types.UUID `json:"id"`
 	Name               *string            `json:"name"`
 	Onboarded          bool               `json:"onboarded"`
@@ -247,8 +246,8 @@ type RegisterDeviceRequestPlatform string
 // SignInResponse The fields of TokenPair, repeated because allOf generates poor Dart code, plus the user
 type SignInResponse struct {
 	// AccessToken Bearer token, valid for 15 minutes
-	AccessToken          string    `json:"access_token"`
-	AccessTokenExpiresAt time.Time `json:"access_token_expires_at"`
+	AccessToken          string `json:"access_token"`
+	AccessTokenExpiresAt Time   `json:"access_token_expires_at"`
 
 	// OnboardingRequired True until age, handle and name are all set
 	OnboardingRequired bool `json:"onboarding_required"`
@@ -266,8 +265,8 @@ type SignInResponse struct {
 // TokenPair defines model for TokenPair.
 type TokenPair struct {
 	// AccessToken Bearer token, valid for 15 minutes
-	AccessToken          string    `json:"access_token"`
-	AccessTokenExpiresAt time.Time `json:"access_token_expires_at"`
+	AccessToken          string `json:"access_token"`
+	AccessTokenExpiresAt Time   `json:"access_token_expires_at"`
 
 	// RefreshToken Valid for 30 days; replaced on every use
 	RefreshToken string `json:"refresh_token"`

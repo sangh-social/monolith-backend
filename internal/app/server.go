@@ -4,13 +4,18 @@ import (
 	"context"
 
 	"github.com/sangh-social/monolith-backend/internal/api"
+	"github.com/sangh-social/monolith-backend/internal/authn"
 	"github.com/sangh-social/monolith-backend/internal/platform/apperr"
 	"github.com/sangh-social/monolith-backend/internal/platform/config"
 )
 
+// Embedded types need different names, and every module calls its own Handlers.
+type authnHandlers = authn.Handlers
+
 // server answers every operation in the API spec. Each module brings the handlers
 // for its own operations; server embeds them.
 type server struct {
+	*authnHandlers
 	notBuilt
 	cfg     config.Config
 	version string
@@ -54,14 +59,6 @@ func (notBuilt) VerifyEmailSignIn(context.Context, api.VerifyEmailSignInRequestO
 }
 
 func (notBuilt) SignInWithGoogle(context.Context, api.SignInWithGoogleRequestObject) (api.SignInWithGoogleResponseObject, error) {
-	return nil, apperr.NotFound()
-}
-
-func (notBuilt) Logout(context.Context, api.LogoutRequestObject) (api.LogoutResponseObject, error) {
-	return nil, apperr.NotFound()
-}
-
-func (notBuilt) RefreshSession(context.Context, api.RefreshSessionRequestObject) (api.RefreshSessionResponseObject, error) {
 	return nil, apperr.NotFound()
 }
 

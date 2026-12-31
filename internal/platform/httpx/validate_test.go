@@ -57,7 +57,7 @@ func newValidated(t *testing.T) server {
 	t.Helper()
 	spec, err := openapi3.NewLoader().LoadFromData([]byte(testSpec))
 	require.NoError(t, err)
-	validate, err := Validate(spec)
+	validate, err := Validate(spec, nil)
 	require.NoError(t, err)
 	s := newServer()
 	s.Use(validate)
@@ -226,7 +226,7 @@ func TestMissingIdempotencyKey(t *testing.T) {
 	spec, err := openapi3.NewLoader().LoadFromData([]byte(strings.Replace(testSpec,
 		"{name: Idempotency-Key, in: header,", "{name: Idempotency-Key, in: header, required: true,", 1)))
 	require.NoError(t, err)
-	validate, err := Validate(spec)
+	validate, err := Validate(spec, nil)
 	require.NoError(t, err)
 	s := newServer()
 	s.Use(validate)

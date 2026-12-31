@@ -51,7 +51,10 @@ var pathParam = regexp.MustCompile(`\{(\w+)\}`)
 // Validate checks every request against the API spec, before any handler. A path
 // or method the spec does not have is a 404. A bad request gets a 400 that lists
 // every bad field, in our words: the library's text is never sent.
-func Validate(spec *openapi3.T) (fiber.Handler, error) {
+//
+// Operations the spec secures go through check first, so a request without a valid
+// session gets its 401 and learns nothing about its fields.
+func Validate(spec *openapi3.T, check CheckSession) (fiber.Handler, error) {
 	// Match on the path alone, whatever host the request came to.
 	local := *spec
 	local.Servers = nil
@@ -62,7 +65,7 @@ func Validate(spec *openapi3.T) (fiber.Handler, error) {
 	options := &openapi3filter.Options{
 		MultiError:         true,
 		KeepValidatedValue: true,
-		// Who the caller is gets checked elsewhere; this only checks the shape.
+		// check does this, before the library looks at the request.
 		AuthenticationFunc:      openapi3filter.NoopAuthenticationFunc,
 		SchemaValidationOptions: []openapi3.SchemaValidationOption{StringFormats()},
 	}
@@ -79,6 +82,13 @@ func Validate(spec *openapi3.T) (fiber.Handler, error) {
 			id:   operationID(route.Operation.OperationID),
 			path: pathParam.ReplaceAllString(route.Path, ":$1"),
 		})
+		if secured(&local, route.Operation) {
+			ctx, err := check(c.Context(), bearerToken(c))
+			if err != nil {
+				return err
+			}
+			c.SetContext(ctx)
+		}
 
 		err = openapi3filter.ValidateRequest(c.Context(), &openapi3filter.RequestValidationInput{
 			Request: r, PathParams: params, Route: route, Options: options,
