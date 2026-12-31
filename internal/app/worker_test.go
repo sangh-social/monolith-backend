@@ -220,7 +220,7 @@ func TestWorkerSweep(t *testing.T) {
 }
 
 // The worker as the program builds it, without SQS.
-func TestWorkerSweepsTheOutbox(t *testing.T) {
+func TestWorkerSweepsEveryTable(t *testing.T) {
 	t.Parallel()
 	d := testdb.New(t)
 	logs := &bytes.Buffer{}
@@ -233,9 +233,15 @@ func TestWorkerSweepsTheOutbox(t *testing.T) {
 		INSERT INTO platform.outbox_deliveries (event_id, handler, done_at)
 		SELECT id, 'h', CASE WHEN event = 'x.done' THEN $1::timestamptz END FROM e`, old)
 	require.NoError(t, err)
+	_, err = d.Exec(t.Context(), `
+		WITH u AS (INSERT INTO authn.users (id) VALUES (gen_random_uuid()) RETURNING id),
+		     r AS (INSERT INTO platform.rate_limits (bucket, window_start) VALUES ('x', $1))
+		INSERT INTO platform.idempotency_keys (user_id, key, request_hash, result, created_at)
+		SELECT id, 'k', '', '{}', $1 FROM u`, old)
+	require.NoError(t, err)
 
 	postRecords(t, server, sqsRecord(t, "sweep", 1, map[string]string{"task": "sweep.daily"}))
-	require.Contains(t, logs.String(), `"events_given_up":1,"events_resent":0,"events_deleted":1`)
+	require.Contains(t, logs.String(), `"events_given_up":1,"events_resent":0,"events_deleted":1,"idempotency_keys_deleted":1,"rate_limits_deleted":1`)
 }
 
 func TestWorkerHealth(t *testing.T) {

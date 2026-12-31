@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sangh-social/monolith-backend/internal/platform/apperr"
+	"github.com/sangh-social/monolith-backend/internal/platform/caller"
 	"github.com/sangh-social/monolith-backend/internal/platform/clock"
 	"github.com/sangh-social/monolith-backend/internal/platform/logging"
 )
@@ -258,7 +259,16 @@ func TestRequireOrigin(t *testing.T) {
 			t.Parallel()
 			s := newServer()
 			s.Use(RequireOrigin(tc.secrets...))
-			s.Get("/", func(c fiber.Ctx) error { return c.SendStatus(http.StatusNoContent) })
+			s.Get("/", func(c fiber.Ctx) error {
+				ip, ok := caller.IP(c.Context())
+				if tc.address == "nonsense" {
+					require.False(t, ok, "or everyone would share the proxy's address")
+				} else {
+					require.True(t, ok)
+					require.Equal(t, tc.ip, ip.String(), "services see the same address")
+				}
+				return c.SendStatus(http.StatusNoContent)
+			})
 			res := s.do(t, http.MethodGet, "/", map[string]string{
 				"X-Origin-Secret": tc.header, "CloudFront-Viewer-Address": tc.address,
 			})
