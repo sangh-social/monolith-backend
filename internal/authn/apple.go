@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -23,7 +22,6 @@ const (
 	appleTokenURL = appleIssuer + "/auth/token"
 
 	appleSecretTTL = 5 * time.Minute
-	maxAppleAnswer = 64 << 10
 )
 
 // AppleSettings are the settings of Sign in with Apple. All are set or none, except
@@ -78,6 +76,9 @@ func (s *Service) SignInWithApple(ctx context.Context, proof AppleProof) (SignIn
 	}
 	// Before the transaction, which must not wait for Apple.
 	refreshToken, err := s.apple.exchange(ctx, proof.Code, who.ID)
+	if errors.Is(err, errInvalidCode) {
+		s.logRefused(ctx, s.apple.provider, err)
+	}
 	if err != nil {
 		return SignIn{}, err
 	}
@@ -118,13 +119,13 @@ func (a appleClient) exchange(ctx context.Context, code, userID string) (string,
 		IDToken      string `json:"id_token"`
 		Error        string `json:"error"`
 	}
-	err = json.NewDecoder(io.LimitReader(res.Body, maxAppleAnswer)).Decode(&answer)
+	err = json.NewDecoder(res.Body).Decode(&answer)
 	switch {
 	case answer.Error == "invalid_grant": // wrong, used, expired or another app's
-		return "", errInvalidCode
+		return "", errInvalidCode.WithCause(errors.New("apple refused the code"))
 	case res.StatusCode != http.StatusOK:
 		// Such as invalid_client, when our own key or ids are wrong.
-		return "", errProviderUnavailable.WithCause(fmt.Errorf("apple answered %d %q", res.StatusCode, answer.Error))
+		return "", errProviderUnavailable.WithCause(fmt.Errorf("apple answered %d %q", res.StatusCode, shorten(answer.Error)))
 	case err != nil:
 		return "", errProviderUnavailable.WithCause(fmt.Errorf("read apple's answer: %w", err))
 	case answer.RefreshToken == "":
@@ -138,7 +139,7 @@ func (a appleClient) exchange(ctx context.Context, code, userID string) (string,
 		return "", errProviderUnavailable.WithCause(fmt.Errorf("check apple's answer: %w", err))
 	}
 	if owner.ID != userID {
-		return "", errInvalidCode
+		return "", errInvalidCode.WithCause(errors.New("the code belongs to another Apple user"))
 	}
 	return answer.RefreshToken, nil
 }

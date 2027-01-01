@@ -116,6 +116,8 @@ func TestProviderKeysUnavailable(t *testing.T) {
 		"unreachable": {},
 		"failing":     {Status: http.StatusInternalServerError},
 		"nonsense":    {Status: http.StatusOK, Body: "<html>"},
+		"long error":  {Status: http.StatusInternalServerError, Body: strings.Repeat("x", 1<<20)},
+		"too long":    {Status: http.StatusOK, Body: strings.Repeat(" ", maxProviderAnswer) + `{"keys":[]}`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -125,6 +127,7 @@ func TestProviderKeysUnavailable(t *testing.T) {
 			}
 			_, err := f.google(t, nil)
 			require.ErrorIs(t, err, errProviderUnavailable)
+			require.Less(t, len(err.Error()), 500, "it is logged")
 			_, err = f.apple(t, nil, "apple-asha")
 			require.ErrorIs(t, err, errProviderUnavailable)
 
@@ -204,6 +207,16 @@ func TestUnverifiedEmailNeverLinks(t *testing.T) {
 			require.Equal(t, owner, f.signInByEmail(t, asha).User.ID)
 		})
 	}
+}
+
+// The Kelvin sign looks like K and becomes one when the address is cleaned.
+func TestLookalikeEmailNeverLinks(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	owner := f.signInByEmail(t, "mike@example.com").User.ID
+	other := f.signInByGoogle(t, jwt.MapClaims{"email": "mi\u212Ae@example.com"}).User
+	require.NotEqual(t, owner, other.ID)
+	require.Nil(t, other.Email)
 }
 
 func TestProviderAndSuspendedAccount(t *testing.T) {

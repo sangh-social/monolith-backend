@@ -52,7 +52,7 @@ type Service struct {
 
 // New returns the module.
 func New(d Deps) *Service {
-	web := &http.Client{Transport: d.Web, Timeout: providerTimeout}
+	web := newProviderWeb(d.Web)
 	return &Service{
 		db: d.DB, now: d.Now, log: d.Log, limiter: d.Limiter, mailer: d.Mailer,
 		signer: newSigner(d.Now, d.Key, d.PreviousKey),

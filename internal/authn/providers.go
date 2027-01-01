@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"slices"
@@ -23,12 +24,44 @@ const (
 	googleIssuer  = "https://accounts.google.com"
 	googleKeysURL = "https://www.googleapis.com/oauth2/v3/certs"
 
-	// providerTimeout is for each request. Apple sign-in makes at most two, which
-	// leaves time to answer within the API's 8 s.
+	// providerTimeout is for each request. Apple sign-in makes one or two, and a third
+	// if Apple changes its key in between. If all are slow, the API's own 8 s limit
+	// stops them, with the same 503.
 	providerTimeout = 3 * time.Second
+
+	maxProviderAnswer = 64 << 10 // real ones are a few KB
+	maxLoggedCause    = 300
 
 	maxName = 60
 )
+
+// limitedWeb cuts off answers that are too long, so a broken provider cannot fill
+// our memory. What is left cannot be read, which counts as an outage.
+type limitedWeb struct{ next http.RoundTripper }
+
+// RoundTrip implements http.RoundTripper.
+func (w limitedWeb) RoundTrip(r *http.Request) (*http.Response, error) {
+	res, err := w.next.RoundTrip(r)
+	if err != nil {
+		return nil, err
+	}
+	res.Body = struct {
+		io.Reader
+		io.Closer
+	}{io.LimitReader(res.Body, maxProviderAnswer), res.Body}
+	return res, nil
+}
+
+func newProviderWeb(next http.RoundTripper) *http.Client {
+	if next == nil {
+		next = http.DefaultTransport
+	}
+	return &http.Client{Transport: limitedWeb{next}, Timeout: providerTimeout}
+}
+
+func shorten(text string) string {
+	return strings.ToValidUTF8(text[:min(len(text), maxLoggedCause)], "")
+}
 
 // provider checks the ID tokens of Google or Apple: who signed in, signed by the
 // provider. It keeps the provider's public keys and fetches them again when a token
@@ -60,9 +93,12 @@ type person struct {
 	Picture       string   `json:"picture"` // only from Google
 }
 
-// verifiedEmail is empty unless the provider has verified the address.
+// verifiedEmail is empty unless the provider has verified the address. cleanEmail
+// turns some other characters into ASCII letters, such as the Kelvin sign into k,
+// which makes an address the provider never vouched for. So only ASCII counts.
 func (p person) verifiedEmail() string {
-	if !p.EmailVerified {
+	notASCII := func(r rune) bool { return r > unicode.MaxASCII }
+	if !bool(p.EmailVerified) || strings.ContainsFunc(p.Email, notASCII) {
 		return ""
 	}
 	return cleanEmail(p.Email)
@@ -86,7 +122,8 @@ func (p provider) verify(ctx context.Context, token string) (who person, nonce s
 		// The library drops the error's type, so only its text tells an outage from a
 		// bad token. A test fails if an update changes the text.
 		if strings.HasPrefix(err.Error(), "failed to verify signature: fetching keys") {
-			return person{}, "", errProviderUnavailable.WithCause(err)
+			// The text can hold the provider's whole answer.
+			return person{}, "", errProviderUnavailable.WithCause(errors.New(shorten(err.Error())))
 		}
 		return person{}, "", errUnauthenticated.WithCause(err)
 	}
@@ -127,10 +164,14 @@ func (s *Service) checkPerson(ctx context.Context, p provider, token, nonce stri
 	}
 	who, err := p.check(ctx, token, nonce)
 	if errors.Is(err, errUnauthenticated) {
-		// A 401 is not logged, and this is the only place the reason is known.
-		s.log.DebugContext(ctx, "sign-in refused", "provider", p.name, "reason", errors.Unwrap(err).Error())
+		s.logRefused(ctx, p, err)
 	}
 	return who, err
+}
+
+// logRefused writes down why, because a 4xx is not logged and the app is not told.
+func (s *Service) logRefused(ctx context.Context, p provider, err error) {
+	s.log.DebugContext(ctx, "sign-in refused", "provider", p.name, "reason", errors.Unwrap(err).Error())
 }
 
 // SignInWithGoogle signs in with a Google ID token, and creates the account on the

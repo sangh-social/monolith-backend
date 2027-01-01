@@ -342,6 +342,34 @@ func TestUnsafeValuesRefusedWhenDeployed(t *testing.T) {
 	}
 }
 
+func TestAppleTokenKeysRefusedWhenDeployed(t *testing.T) {
+	t.Parallel()
+	example, err := godotenv.Read(examplePath)
+	require.NoError(t, err)
+	for name, tc := range map[string]struct{ key, previous, want string }{
+		"example":          {example["JWT_KEY"], testKey("c"), "APPLE_TOKEN_KEY is the public example key, refused in production"},
+		"example previous": {testKey("b"), example["JWT_KEY"], "APPLE_TOKEN_KEY_PREVIOUS is the public example key, refused in production"},
+		"same as JWT_KEY":  {testKey("a"), testKey("c"), "APPLE_TOKEN_KEY is the same as JWT_KEY, refused in production"},
+		"its own":          {testKey("b"), testKey("c"), ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			vars := appleVars(t)
+			maps.Copy(vars, map[string]string{
+				"APP_ENV": "production", "DATABASE_URL": remoteDB, "ORIGIN_SECRET": headerSecret, "INTERNAL_SECRET": headerSecret,
+				"QUEUE_URL": queueURL, "MAIL_FROM": "login@example.com",
+				"APPLE_TOKEN_KEY": tc.key, "APPLE_TOKEN_KEY_PREVIOUS": tc.previous,
+			})
+			_, err := load(t.Context(), vars, missingFile(t), ssmReturns(nil))
+			if tc.want == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.EqualError(t, err, tc.want)
+		})
+	}
+}
+
 func TestShortSecretsRefusedWhenDeployed(t *testing.T) {
 	t.Parallel()
 	_, err := load(t.Context(), map[string]string{

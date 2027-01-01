@@ -1,10 +1,12 @@
 package authn
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -130,7 +132,8 @@ func TestAppleCodeExchangeFails(t *testing.T) {
 		"unreachable":          {authntest.Answer{}, errProviderUnavailable},
 		"failing":              {authntest.Answer{Status: http.StatusBadGateway, Body: "<html>"}, errProviderUnavailable},
 		"nonsense":             {authntest.Answer{Status: http.StatusOK, Body: "<html>"}, errProviderUnavailable},
-		"no refresh token":     {authntest.Answer{Status: http.StatusOK, Body: `{"access_token":"a"}`}, errProviderUnavailable},
+		"no refresh token":     {authntest.Answer{Status: http.StatusOK, Body: authntest.New(t).AppleAnswer(t, "apple-asha", "")}, errProviderUnavailable},
+		"too long":             {authntest.Answer{Status: http.StatusOK, Body: strings.Repeat(" ", maxProviderAnswer) + authntest.New(t).AppleAnswer(t, "apple-asha", "r")}, errProviderUnavailable},
 		"no id token":          {authntest.Answer{Status: http.StatusOK, Body: `{"refresh_token":"r"}`}, errProviderUnavailable},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -153,6 +156,27 @@ func TestAppleCodeOfSomeoneElse(t *testing.T) {
 	_, err := f.apple(t, nil, "apple-ravi")
 	require.ErrorIs(t, err, errInvalidCode)
 	require.Zero(t, f.count(t, "users"))
+	require.Contains(t, f.logs.String(), "the code belongs to another Apple user")
+	require.NotContains(t, f.logs.String(), "apple-ravi")
+}
+
+// Every step stops when the request runs out of time, also if each is within its own.
+func TestSlowProviderIsAnOutage(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{"/auth/keys", "/auth/token"} {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			f.web.Break(path, authntest.Answer{Hang: true})
+			ctx, cancel := context.WithTimeout(fromPhone(t), time.Second)
+			defer cancel()
+			_, err := f.SignInWithApple(ctx, AppleProof{
+				IdentityToken: f.web.AppleToken(t, f.time, nil), Code: "apple-asha", Nonce: authntest.Nonce,
+			})
+			require.ErrorIs(t, err, errProviderUnavailable)
+			require.ErrorIs(t, ctx.Err(), context.DeadlineExceeded)
+		})
+	}
 }
 
 func TestSealer(t *testing.T) {

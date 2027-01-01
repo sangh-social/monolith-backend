@@ -52,6 +52,7 @@ type Providers struct {
 type Answer struct {
 	Status int // 0 means the provider cannot be reached
 	Body   string
+	Hang   bool // never answers
 }
 
 // New returns working providers.
@@ -161,6 +162,13 @@ func (p *Providers) Forge(t *testing.T, token string) string {
 // Apple user's id, so the code "apple-asha" belongs to that user.
 func (p *Providers) RoundTrip(r *http.Request) (*http.Response, error) {
 	p.mu.Lock()
+	hang := p.broken[r.URL.Path].Hang
+	p.mu.Unlock()
+	if hang {
+		<-r.Context().Done()
+		return nil, r.Context().Err()
+	}
+	p.mu.Lock()
 	defer p.mu.Unlock()
 	answer, broken := p.broken[r.URL.Path]
 	if broken && answer.Status == 0 {
@@ -181,7 +189,7 @@ func (p *Providers) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 		p.exchanges = append(p.exchanges, r.PostForm)
 		if !broken {
-			body, err := p.appleAnswer(r.PostForm.Get("code"))
+			body, err := p.appleAnswer(r.PostForm.Get("code"), "refresh-"+r.PostForm.Get("code"))
 			if err != nil {
 				return nil, err
 			}
@@ -202,7 +210,17 @@ func (p *Providers) publicKeys() string {
 		`","n":"` + encode(p.key.N.Bytes()) + `","e":"` + encode(big.NewInt(int64(p.key.E)).Bytes()) + `"}]}`
 }
 
-func (p *Providers) appleAnswer(code string) (string, error) {
+// AppleAnswer returns what Apple answers to code, but with this refresh token.
+func (p *Providers) AppleAnswer(t *testing.T, code, refreshToken string) string {
+	t.Helper()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	body, err := p.appleAnswer(code, refreshToken)
+	require.NoError(t, err)
+	return body
+}
+
+func (p *Providers) appleAnswer(code, refreshToken string) (string, error) {
 	token := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
 		"iss": "https://appleid.apple.com", "aud": AppleClientID, "sub": code,
 		"exp": time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC).Unix(),
@@ -214,7 +232,7 @@ func (p *Providers) appleAnswer(code string) (string, error) {
 	}
 	body, err := json.Marshal(map[string]any{
 		"access_token": "access", "token_type": "Bearer", "expires_in": 3600,
-		"refresh_token": "refresh-" + code, "id_token": signed,
+		"refresh_token": refreshToken, "id_token": signed,
 	})
 	return string(body), err
 }

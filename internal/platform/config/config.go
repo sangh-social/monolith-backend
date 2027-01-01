@@ -4,6 +4,7 @@
 package config
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -383,6 +384,16 @@ func (c Config) unsafe() []error {
 	}
 	if c.JWTKeyPrevious.isExample() {
 		errs = append(errs, fmt.Errorf("JWT_KEY_PREVIOUS is the public example key, refused in %s", c.Env))
+	}
+	if c.AppleTokenKey.isExample() {
+		errs = append(errs, fmt.Errorf("APPLE_TOKEN_KEY is the public example key, refused in %s", c.Env))
+	}
+	if c.AppleTokenKeyPrevious.isExample() {
+		errs = append(errs, fmt.Errorf("APPLE_TOKEN_KEY_PREVIOUS is the public example key, refused in %s", c.Env))
+	}
+	// Changing the JWT_KEY would then lose the stored tokens.
+	if c.AppleTokenKey.IsSet() && bytes.Equal(c.AppleTokenKey.Reveal(), c.JWTKey.Reveal()) {
+		errs = append(errs, fmt.Errorf("APPLE_TOKEN_KEY is the same as JWT_KEY, refused in %s", c.Env))
 	}
 	return errs
 }
