@@ -94,7 +94,8 @@ INSERT INTO authn.auth_identities (id, user_id, provider, provider_id, verified_
 VALUES (@id, @user_id, @provider, @provider_id, @verified_email, @now);
 
 -- name: CreateUser :exec
-INSERT INTO authn.users (id, created_at) VALUES (@id, @now);
+INSERT INTO authn.users (id, name, provider_photo_url, created_at)
+VALUES (@id, @name, @provider_photo_url, @now);
 
 -- name: LockUser :one
 SELECT * FROM authn.users WHERE id = @id FOR NO KEY UPDATE;
@@ -111,3 +112,7 @@ ORDER BY created_at, id;
 -- name: CancelLoginCodes :exec
 UPDATE authn.login_codes SET used_at = @now::timestamptz
 WHERE email_hash = @email_hash AND used_at IS NULL;
+
+-- name: SaveAppleToken :exec
+UPDATE authn.auth_identities SET apple_refresh_token_enc = @apple_refresh_token_enc
+WHERE provider = 'apple' AND provider_id = @provider_id;

@@ -13,5 +13,7 @@ var (
 	errInvalidCode  = apperr.Invalid("invalid_code", "The code is wrong or has expired.")
 	errInvalidEmail = apperr.Invalid("invalid_input", "Some fields are not valid.").
 			WithDetails(map[string]any{"fields": []map[string]string{{"field": "email", "reason": "must be an email address"}}})
+	errProviderUnavailable = apperr.Unavailable("provider_unavailable", "This way to sign in is not available right now. Please try again shortly.")
+
 	errEmailNotSent = apperr.Unavailable("service_unavailable", "The email could not be sent. Please try again shortly.")
 )

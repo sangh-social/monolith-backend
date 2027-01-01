@@ -109,7 +109,7 @@ func Worker(ctx context.Context, cfg config.Config, log *slog.Logger, version st
 	// that has one.
 	jobs := outbox.New(database, queue, clock.System, log)
 	limiter := ratelimit.New(database, clock.System, ratelimit.DefaultRules())
-	accounts := newAccounts(cfg, log, database, limiter, nil) // the worker sends no email
+	accounts := newAccounts(cfg, log, database, limiter, nil, nil) // it sends no email and signs nobody in
 	return newWorker(jobs, delay, sweepSteps(jobs, database, clock.System, limiter, accounts), log, version), nil
 }
 

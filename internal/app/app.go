@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"time"
 
 	"github.com/gofiber/fiber/v3"
@@ -33,14 +34,14 @@ type deepHealth struct {
 }
 
 // API returns the public API. Routes added after RequireOrigin answer only to
-// CloudFront.
-func API(cfg config.Config, log *slog.Logger, version string, database *db.DB, mailer mail.Mailer) (*fiber.App, error) {
+// CloudFront. web carries our requests to Google and Apple.
+func API(cfg config.Config, log *slog.Logger, version string, database *db.DB, mailer mail.Mailer, web http.RoundTripper) (*fiber.App, error) {
 	spec, err := api.GetSpec()
 	if err != nil {
 		return nil, fmt.Errorf("load the API spec: %w", err)
 	}
 	limiter := ratelimit.New(database, clock.System, ratelimit.DefaultRules())
-	accounts := newAccounts(cfg, log, database, limiter, mailer)
+	accounts := newAccounts(cfg, log, database, limiter, mailer, web)
 	validate, err := httpx.Validate(spec, accounts.Authenticate)
 	if err != nil {
 		return nil, err
@@ -65,11 +66,17 @@ func API(cfg config.Config, log *slog.Logger, version string, database *db.DB, m
 	return router, nil
 }
 
-func newAccounts(cfg config.Config, log *slog.Logger, database *db.DB, limiter *ratelimit.Limiter, mailer mail.Mailer) *authn.Service {
+func newAccounts(cfg config.Config, log *slog.Logger, database *db.DB, limiter *ratelimit.Limiter, mailer mail.Mailer, web http.RoundTripper) *authn.Service {
 	return authn.New(authn.Deps{
 		DB: database, Now: clock.System, Log: log, Limiter: limiter, Mailer: mailer,
 		Key: cfg.JWTKey, PreviousKey: cfg.JWTKeyPrevious,
 		ReviewEmail: cfg.ReviewAccountEmail, ReviewCode: cfg.ReviewAccountCode,
+		GoogleClientIDs: cfg.GoogleClientIDs,
+		Apple: authn.AppleSettings{
+			ClientID: cfg.AppleClientID, TeamID: cfg.AppleTeamID, KeyID: cfg.AppleKeyID, PrivateKey: cfg.ApplePrivateKey,
+			TokenKey: cfg.AppleTokenKey, PreviousTokenKey: cfg.AppleTokenKeyPrevious,
+		},
+		Web: web,
 	})
 }
 
@@ -86,7 +93,7 @@ func DevToken(ctx context.Context, cfg config.Config, log *slog.Logger, database
 	if !cfg.AllowsDevToken() {
 		return "", fmt.Errorf("tokens without a login code are not allowed in %s", cfg.Env)
 	}
-	result, err := newAccounts(cfg, log, database, nil, nil).SignInForDev(ctx, email)
+	result, err := newAccounts(cfg, log, database, nil, nil, nil).SignInForDev(ctx, email)
 	return result.Tokens.Access, err
 }
 

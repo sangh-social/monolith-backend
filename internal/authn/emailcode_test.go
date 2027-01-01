@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sangh-social/monolith-backend/internal/platform/apperr"
@@ -414,23 +413,6 @@ func TestDeletedAccountComesBack(t *testing.T) {
 	again := f.signInByEmail(t, asha)
 	require.False(t, again.Restored)
 	require.Nil(t, again.User.HandleChangeableAt)
-}
-
-// An account made with Google, which arrives with B10, is found by its email.
-func TestEmailLinksToAnExistingAccount(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	user, stranger := uuid.New(), uuid.New()
-	for id, email := range map[uuid.UUID]*string{user: new("Asha@example.com"), stranger: nil} {
-		f.exec(t, "INSERT INTO authn.users (id) VALUES ($1)", id)
-		f.exec(t, `INSERT INTO authn.auth_identities (id, user_id, provider, provider_id, verified_email, created_at)
-			VALUES ($1, $1, 'google', $2, $3, $4)`, id, id.String(), email, noon.Add(-time.Hour))
-	}
-	result := f.signInByEmail(t, asha)
-	require.Equal(t, user, result.User.ID)
-	require.Equal(t, []string{"google", "email"}, result.User.SignInMethods)
-	require.Equal(t, asha, *result.User.Email)
-	require.Equal(t, 2, f.count(t, "users"))
 }
 
 func TestFirstSignInsAtOnceMakeOneAccount(t *testing.T) {

@@ -1,7 +1,11 @@
 package config
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/x509"
 	"encoding/base64"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -102,3 +106,31 @@ func (k Key) Reveal() []byte {
 func (k Key) isExample() bool {
 	return k.value != nil && strings.HasPrefix(*k.value, exampleKeyPrefix)
 }
+
+// SigningKey is an ES256 private key, given as the text of the .p8 file Apple
+// offers for download. It never prints its value.
+type SigningKey struct {
+	redacted
+	value *ecdsa.PrivateKey
+}
+
+// NewSigningKey wraps a key, for tests that build a Config directly.
+func NewSigningKey(key *ecdsa.PrivateKey) SigningKey { return SigningKey{value: key} }
+
+// UnmarshalText reads the key. Its errors never contain the value.
+func (k *SigningKey) UnmarshalText(text []byte) error {
+	block, _ := pem.Decode(text)
+	if block == nil {
+		return errors.New("not the text of a .p8 file")
+	}
+	parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+	key, ok := parsed.(*ecdsa.PrivateKey)
+	if err != nil || !ok || key.Curve != elliptic.P256() {
+		return errors.New("not an ES256 private key")
+	}
+	*k = NewSigningKey(key)
+	return nil
+}
+
+// Reveal returns the real key, or nil if unset. Never log or print it.
+func (k SigningKey) Reveal() *ecdsa.PrivateKey { return k.value }

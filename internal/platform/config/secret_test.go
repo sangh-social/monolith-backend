@@ -2,11 +2,15 @@ package config
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"math/big"
 	"strings"
 	"testing"
 
@@ -21,6 +25,7 @@ func TestSecretsAreNeverPrinted(t *testing.T) {
 	type hidden struct { // fmt cannot call methods on unexported fields
 		s Secret
 		k Key
+		p SigningKey
 	}
 
 	// Every form the value could take in the output.
@@ -30,6 +35,12 @@ func TestSecretsAreNeverPrinted(t *testing.T) {
 		base64.StdEncoding.EncodeToString([]byte(plain)),
 		strings.Trim(fmt.Sprintf("%d", []byte(plain)), "[]"),
 	}
+	signing, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	d, err := signing.Bytes()
+	require.NoError(t, err)
+	forms = append(forms, hex.EncodeToString(d), new(big.Int).SetBytes(d).String(), base64.StdEncoding.EncodeToString(d))
+	cfg.ApplePrivateKey = NewSigningKey(signing)
 	check := func(t *testing.T, out string) {
 		t.Helper()
 		require.NotEmpty(t, out)
@@ -41,8 +52,9 @@ func TestSecretsAreNeverPrinted(t *testing.T) {
 	for name, v := range map[string]any{
 		"secret": secret, "secret pointer": &secret,
 		"key": key, "key pointer": &key,
+		"signing key": cfg.ApplePrivateKey, "signing key pointer": &cfg.ApplePrivateKey,
 		"config": cfg, "config pointer": &cfg,
-		"unexported fields": hidden{secret, key}, "unexported fields pointer": &hidden{secret, key},
+		"unexported fields": hidden{secret, key, cfg.ApplePrivateKey}, "unexported fields pointer": &hidden{secret, key, cfg.ApplePrivateKey},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

@@ -14,6 +14,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"strconv"
@@ -62,7 +63,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 			if err != nil {
 				return nil, err
 			}
-			return app.API(cfg, log, version, database, mailer) //nolint:contextcheck // each request brings its own
+			return app.API(cfg, log, version, database, mailer, http.DefaultTransport) //nolint:contextcheck // each request brings its own
 		})
 	case "worker":
 		return serve(ctx, out, app.Worker)

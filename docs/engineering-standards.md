@@ -83,7 +83,7 @@ Two kinds of error: **expected** (the client's problem or a business rule: bad i
 | Conflict | 409 | `handle_taken`, `seat_taken`, `proposal_open` |
 | Unprocessable | 422 | `handover_required`, `handle_change_too_soon` |
 | RateLimited | 429 | `rate_limited`, with `Retry-After` |
-| Unavailable | 503 | `service_unavailable` when the database can't be reached or the request runs out of time, with `Retry-After` |
+| Unavailable | 503 | `service_unavailable` when the database can't be reached or the request runs out of time, with `Retry-After`; `provider_unavailable` when Google or Apple fails |
 | Internal | 500 | `internal`: anything else |
 
 - **Wrap, don't log:** unexpected errors are wrapped with context and returned; they are logged once at the edge (topic 3).
@@ -280,9 +280,11 @@ Schema: `sessions` keeps `previous_hash` with `rotated_at`, and gains a nullable
 
 | Part | Choice |
 | --- | --- |
-| Google | ID token checked against Google's keys: issuer, expiry, audience (our client ids), `email_verified`, nonce |
-| Apple | Identity token checked against Apple's keys (audience = bundle id), nonce; authorization code exchanged for a refresh token, stored AES-GCM encrypted, revoked on deletion (AUTH-10) |
-| Nonce | The app generates a random nonce, the provider embeds its hash, the server checks it; spec adds `nonce` to both requests |
+| Google | ID token checked with `go-oidc` against Google's keys, RS256 only: issuer, expiry, audience (our client ids), nonce. `email_verified` decides whether the email may link |
+| Apple | Identity token checked against Apple's keys (audience = bundle id), nonce; authorization code exchanged for a refresh token before the transaction, stored AES-GCM encrypted, revoked on deletion (AUTH-10). Without the refresh token nobody is signed in: 503 `provider_unavailable` if Apple fails, 400 `invalid_code` if it refuses the code |
+| Provider not set up | The server starts, and that sign-in answers 503 `provider_unavailable`. Half of Apple's settings is a startup error |
+| Name and photo | Saved from the provider only on a new account, to fill in onboarding; never over what an account has. A Google photo is saved as a link, only if it is https on `googleusercontent.com` |
+| Nonce | The app generates a random nonce, the provider embeds its hash, the server checks it (lowercase hex SHA-256); spec adds `nonce` to both requests |
 | Email code | 6 digits, 10 min, single use, cancelled after 5 wrong tries, HMAC with a key derived from `JWT_KEY` (changing it only cancels codes already sent); a new code cancels the old one; resend after 30 s; 5 per email and 200 per IP per hour (topic 13); same reply whether or not the account exists. Sent during the request, not through the outbox, which would store the code as plain text; if sending fails, the answer is 503 and the hourly limit does not count it. The code is deleted only if the email was certainly not sent; after a timeout it may still arrive |
 | One account per email | Signing in by any method with a verified email already in use signs into that account and links the new identity to it (AUTH-09). Unverified emails never link. Apple "Hide my email" relay addresses match nothing, so they create a new account |
 | Status | Suspended: sign-in refused (403 `account_suspended`); sessions ended (their requests get 401 `unauthenticated`). Deleted: sign-in restores with `restored: true` |
@@ -464,7 +466,7 @@ From the docs: outbox in the same transaction, SQS, a separate `sangh-worker` La
 | Part | Choice | Why | Not chosen |
 | --- | --- | --- | --- |
 | Database | Real Postgres, never mocked: each test gets its own database cloned from a migrated template (the `postgres-test` service in Docker Compose, the same locally and in CI) | Most risk is in SQL, locks, constraints and privacy filters, which mocks can't exercise. Cost: Docker | Mocked store; SQLite; one shared test database; testcontainers (about 50 more modules, and a container per test package) |
-| External services | In-memory fakes behind interfaces (Mailer, Push, S3 presigner, Scheduler) recording calls; a local key server signs real Google/Apple test JWTs | Fast, offline, deterministic; token checks still run | Real providers; HTTP mocking libraries |
+| External services | In-memory fakes behind interfaces (Mailer, Push, S3 presigner, Scheduler) recording calls; `authn/authntest` signs Google and Apple test JWTs and answers the server's requests to them in-process | Fast, offline, deterministic; token checks still run | Real providers; HTTP mocking libraries |
 | Real providers | Manual checks on staging plus a post-deploy smoke test | — | — |
 | Time | Injected clock, advanced in tests | Cooldowns and notices tested instantly | `time.Sleep` |
 | Parallel | `t.Parallel()` everywhere | Fast; exposes shared state | Sequential |
@@ -544,7 +546,7 @@ Already covered elsewhere: tokens and sessions (9), authorization (10), validati
 
 | Part | Choice | Why |
 | --- | --- | --- |
-| At rest | Neon and S3 default encryption; Apple refresh tokens AES-GCM encrypted in code with a key id stored alongside for rotation | Extra protection for the most sensitive token |
+| At rest | Neon and S3 default encryption; Apple refresh tokens AES-GCM encrypted in code with a key id in front for rotation. The key is `APPLE_TOKEN_KEY`, not derived from `JWT_KEY`, because the tokens outlive any signing key; `APPLE_TOKEN_KEY_PREVIOUS` still decrypts | Extra protection for the most sensitive token |
 | Login codes | Store an HMAC of the email, not the email | A leak doesn't reveal who is signing in |
 | Human access | Only CI's migrator changes production schemas; `sangh_readonly` role for rare, logged debugging | No hand edits of production data |
 | Comparisons | Constant-time for codes, token hashes, origin secret | Timing attacks |

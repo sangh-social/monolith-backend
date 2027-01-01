@@ -39,9 +39,10 @@ The `draft` branch holds the first version of the backend, written before the st
 | --- | --- | --- | --- | --- |
 | [x] | **B8 Sessions** | Access and refresh tokens, key rotation, 60 s refresh grace, session check on every request, logout. As the first module, it also adds the import test for module boundaries | 6, 9; AUTH-06 | Reusing an old refresh token after the grace period ends the session |
 | [x] | **B9 Email-code sign-in** | Send and verify codes, mailer (log and SES), HMAC of the email, review account, `make token` | 9, 13, 16; AUTH-02 | Full sign-in works with curl, with the code read from the log |
-| [ ] | **B10 Google and Apple sign-in** | Token and nonce checks, linking by verified email, encrypted Apple refresh token | 9, 16; AUTH-01, AUTH-09 | Tests with locally signed tokens pass, including linking and refused tokens |
+| [x] | **B10 Google and Apple sign-in** | Token and nonce checks, linking by verified email, encrypted Apple refresh token | 9, 16; AUTH-01, AUTH-09 | Tests with locally signed tokens pass, including linking and refused tokens |
 | [ ] | **B11 Onboarding, profile, deletion** | Age, handle, name and bio, onboarding gate, devices, delete and restore, Apple revoke | 9, 11; AUTH-03, 04, 05, 08, 10 | Sign up, onboard, delete and return works end to end through the API |
-| [ ] | **B12 Staging deployment** | `sangh-infra` Terraform for staging, Neon, deploy pipeline, smoke test, CloudWatch metrics, alarms, runbooks. See the notes from B3. Both Lambda roles need `ssm:GetParametersByPath` and decryption on `/sangh/<env>/`; the migrator login must be stored outside that path, where the Lambdas cannot read it | 15, 16, 18, 19 | Merging to `staging` deploys, and `/healthz` answers over the internet |
+| [ ] | **B12a Staging infrastructure** | `sangh-infra` Terraform for staging, without the photo buckets until Phase 3; Neon, CloudWatch metrics, alarms, runbooks. Both Lambda roles need `ssm:GetParametersByPath` and decryption on `/sangh/<env>/`; the migrator login must be stored outside that path, where the Lambdas cannot read it | 15, 16, 19 | `terraform apply` builds staging, and a second plan shows no changes |
+| [ ] | **B12b Staging deployment** | Dockerfile, deploy pipeline, smoke test. See the notes from B3. Needs B12a | 15, 16, 18 | Merging to `staging` deploys, and `/healthz` answers over the internet |
 
 **Notes from B3 for later tasks**
 
@@ -99,19 +100,30 @@ What B3 left in place, and what each task must add to it:
 - **B12:** set `MAIL_FROM` on both functions, because the worker checks the same settings. Only the API needs `ses:SendEmail`. `REVIEW_ACCOUNT_CODE` goes under `/sangh/<env>/`. No real email has been sent yet: check one on staging, where the SES sandbox delivers only to verified addresses. A refused email logs only the SES error code, because its text can hold the address.
 - **A2, A3:** `make token EMAIL=…` gives an access token without a code; it lasts 15 minutes.
 
-B12 may be split: AWS infrastructure first, then the deploy pipeline. Profile photo upload waits for the media module in Phase 3.
+**Notes from B10 for later tasks**
+
+- **B11, onboarding:** `name` and `photo_url` may be set before onboarding, from Google or Apple, so a name alone does not mean onboarding is done. Signing in again never changes them.
+- **B11, Apple revoke:** the token is in `auth_identities.apple_refresh_token_enc`, on the row whose provider is `apple`. Read it with `s.apple.tokens.open(sealed, providerID)`, add a `revoke` beside `exchange` in `internal/authn/apple.go` (it needs the same `clientSecret`), and clear the column afterwards. Signing in again stores a new token. The worker already gets the Apple settings. In tests, `authntest` must learn to answer `/auth/revoke`.
+- **B12:** set `GOOGLE_CLIENT_IDS`, `APPLE_CLIENT_ID`, `APPLE_TEAM_ID` and `APPLE_KEY_ID` on both functions. `APPLE_PRIVATE_KEY` (the whole text of the .p8 file) and `APPLE_TOKEN_KEY` go under `/sangh/<env>/`. Keep a copy of `APPLE_TOKEN_KEY`: without it, no stored token can be revoked. Until they are set the server starts and that sign-in answers 503, which logs an error. The five Apple settings are all set or none, or startup fails. Both functions must reach Google and Apple over the internet, so not from inside a VPC without NAT.
+- **A4, Google:** make an OAuth client for each app flavor, and one of type Web. Android asks for tokens with the Web client id as `serverClientId`, so the token's audience is the Web one; list every id a token can carry in `GOOGLE_CLIENT_IDS`.
+- **A4, both:** make a new random nonce of 32 to 128 characters for each try. Give the provider its SHA-256 in lowercase hex, and the API the nonce itself.
+- **A4, Apple:** the code works once, so after any failure ask Apple again instead of sending the same request. Apple gives the name only the first time: keep it on the phone until sign-in succeeds, and cut it to 60 characters, or the API refuses it.
+- **A4, errors:** 401 `unauthenticated` means a refused token, 400 `invalid_code` a refused Apple code, 503 `provider_unavailable` try again later. In dev and staging, the debug line `sign-in refused` says why a token was refused.
+- **A4:** no real Google or Apple token has been checked yet, only ones signed in tests. Try both on staging.
+
+B12 is split in two: B12a builds the AWS infrastructure, then B12b deploys to it. Notes for B12 above are for whichever of the two they touch. Profile photo upload waits for the media module in Phase 3.
 
 ### App
 
-Starts after B9. A1 to A3 run against the backend on your machine, so they do not need to wait for B10 to B12.
+Starts after B9. A1 to A3 run against the backend on your machine, so they do not need B12. A1 and A2 need nothing after B9; A3 waits for B11.
 
 | Done | Task | Scope | Requirements | Done when |
 | --- | --- | --- | --- | --- |
 | [x] | **A0 App standards** | Agree the app's own choices before any code: structure, state, errors, storage, testing, flavors, release. Start from `docs/reference/technical-architecture.md` | none | `mobile-app/docs/app-standards.md` is agreed |
 | [x] | **A1 App skeleton** | Flutter project, dev/staging/prod flavors, theme from the colour palette, navigation, CI | none | The app opens on a real Android phone |
-| [ ] | **A2 API client** | Generated Dart client, token storage, one refresh at a time, error handling (branch on `code`, never on `message`; show `request_id` on unexpected errors so testers can quote it), `X-App-Version` and `X-Platform` on every request, update screen | AUTH-06 | The app stays signed in after its access token expires |
-| [ ] | **A3 Email sign-in and onboarding** | Email and code screens, age, handle, name and bio, empty feed | AUTH-02 to 05 | A new user reaches the empty feed on a real phone |
-| [ ] | **A4 Google and Apple sign-in** | Both buttons, with nonce. Needs B10, and B12 for the iPhone, which can only reach the staging backend | AUTH-01, AUTH-09 | Google works on Android; Google and Apple work on an iPhone |
+| [x] | **A2 API client** | Generated Dart client, token storage, one refresh at a time, error handling (branch on `code`, never on `message`; show `request_id` on unexpected errors so testers can quote it), `X-App-Version` and `X-Platform` on every request, update screen | AUTH-06 | The app stays signed in after its access token expires |
+| [ ] | **A3 Email sign-in and onboarding** | Email and code screens, age, handle, name and bio, empty feed. Needs B11, which builds the endpoints for age, handle, name and bio | AUTH-02 to 05 | A new user reaches the empty feed on a real phone |
+| [ ] | **A4 Google and Apple sign-in** | Both buttons, with nonce. Needs B10, and B12b for the iPhone, which can only reach the staging backend | AUTH-01, AUTH-09 | Google works on Android; Google and Apple work on an iPhone |
 | [ ] | **A5 Settings** | Edit profile, sign out, delete account. Needs B11 | AUTH-04, 05, 06, 08 | All three work on a real phone |
 
 **Phase demo:** a new user signs up on a real Android phone and a real iPhone, against staging, and reaches an empty feed.
@@ -138,3 +150,6 @@ Split into tasks when the phase before is nearly finished, so the list uses what
 - [ ] The system design says the API creates the schedule that closes a vote; topic 12 says the `proposal.opened` handler does. Update the original document first, then the copy (before Phase 4).
 - [ ] `decisions.md` still names ElasticMQ for local work and `/internal/tick` for schedules; topic 12 uses in-process handlers and Scheduler → SQS. Update the original document first, then the copy.
 - [ ] The system design's data model lists attempts and done time on `outbox`; they are on `outbox_deliveries`. Update the original document first, then the copy.
+- [ ] An identity keeps the verified email of its first sign-in. If that address later belongs to someone else, their sign-in links to the old owner's account. Google also says that `email_verified` is only sure for Gmail and Workspace addresses. Choose whether to do more (before the beta).
+- [ ] After `APPLE_TOKEN_KEY` changes, a stored Apple token keeps the old key until its user signs in again, so `APPLE_TOKEN_KEY_PREVIOUS` can never be removed safely. Add a command that encrypts them again before the first change of the key.
+- [ ] `/auth/apple` in `api-spec` does not say that 400 `invalid_code` means a refused authorization code. Add it with the next spec change.
