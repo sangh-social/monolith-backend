@@ -4,6 +4,7 @@
 package config
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -67,6 +68,20 @@ type Config struct {
 	// for the people who review the app for the stores. Set both or neither.
 	ReviewAccountEmail string `env:"REVIEW_ACCOUNT_EMAIL"`
 	ReviewAccountCode  Secret `env:"REVIEW_ACCOUNT_CODE"`
+
+	// GoogleClientIDs are the apps whose Google sign-ins are accepted. Unset turns
+	// Google sign-in off.
+	GoogleClientIDs []string `env:"GOOGLE_CLIENT_IDS"`
+
+	// Sign in with Apple. Set every one or none, which turns it off. ApplePrivateKey
+	// proves to Apple who we are. AppleTokenKey encrypts the refresh tokens Apple
+	// gives us; ones encrypted with AppleTokenKeyPrevious can still be read.
+	AppleClientID         string     `env:"APPLE_CLIENT_ID"`
+	AppleTeamID           string     `env:"APPLE_TEAM_ID"`
+	AppleKeyID            string     `env:"APPLE_KEY_ID"`
+	ApplePrivateKey       SigningKey `env:"APPLE_PRIVATE_KEY"`
+	AppleTokenKey         Key        `env:"APPLE_TOKEN_KEY"`
+	AppleTokenKeyPrevious Key        `env:"APPLE_TOKEN_KEY_PREVIOUS"`
 
 	// Apps below the minimum must update before they are served. Apps below the
 	// latest offer an update.
@@ -182,6 +197,8 @@ func load(ctx context.Context, vars map[string]string, dotenv string, fetch fetc
 	errs = append(errs, checkDatabaseURL("DATABASE_URL", c.DatabaseURL, c.Env)...)
 	errs = append(errs, c.checkVersions()...)
 	errs = append(errs, c.checkEmail()...)
+	errs = append(errs, c.checkGoogle()...)
+	errs = append(errs, c.checkApple(vars)...)
 	errs = append(errs, c.unsafe()...)
 	if err := errors.Join(errs...); err != nil {
 		return Config{}, err
@@ -288,6 +305,48 @@ func (c Config) checkEmail() []error {
 	return errs
 }
 
+var (
+	googleClientID = regexp.MustCompile(`^[0-9a-z-]+\.apps\.googleusercontent\.com$`)
+	appleBundleID  = regexp.MustCompile(`^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$`)
+	appleShortID   = regexp.MustCompile(`^[A-Z0-9]{10}$`)
+)
+
+// checkGoogle does not quote a bad entry, which may be a client secret.
+func (c Config) checkGoogle() []error {
+	for _, id := range c.GoogleClientIDs {
+		if !googleClientID.MatchString(id) {
+			return []error{errors.New("GOOGLE_CLIENT_IDS is not a list such as 1-a.apps.googleusercontent.com,1-b.apps.googleusercontent.com")}
+		}
+	}
+	return nil
+}
+
+// checkApple looks for missing settings in vars, because a setting that could not
+// be read is unset in c but already reported.
+func (c Config) checkApple(vars map[string]string) []error {
+	required := []string{"APPLE_CLIENT_ID", "APPLE_TEAM_ID", "APPLE_KEY_ID", "APPLE_PRIVATE_KEY", "APPLE_TOKEN_KEY"}
+	isSet := func(name string) bool { return vars[name] != "" }
+	if !slices.ContainsFunc(required, isSet) && !isSet("APPLE_TOKEN_KEY_PREVIOUS") {
+		return nil
+	}
+	var errs []error
+	for _, name := range required {
+		if !isSet(name) {
+			errs = append(errs, fmt.Errorf("%s is not set, but other APPLE_ settings are", name))
+		}
+	}
+	if c.AppleClientID != "" && !appleBundleID.MatchString(c.AppleClientID) {
+		errs = append(errs, errors.New("APPLE_CLIENT_ID is not a bundle id, such as com.example.app"))
+	}
+	if c.AppleTeamID != "" && !appleShortID.MatchString(c.AppleTeamID) {
+		errs = append(errs, errors.New("APPLE_TEAM_ID is not 10 capital letters and digits"))
+	}
+	if c.AppleKeyID != "" && !appleShortID.MatchString(c.AppleKeyID) {
+		errs = append(errs, errors.New("APPLE_KEY_ID is not 10 capital letters and digits"))
+	}
+	return errs
+}
+
 func isAddress(s string) bool {
 	_, err := mail.ParseAddress(s)
 	return err == nil
@@ -325,6 +384,16 @@ func (c Config) unsafe() []error {
 	}
 	if c.JWTKeyPrevious.isExample() {
 		errs = append(errs, fmt.Errorf("JWT_KEY_PREVIOUS is the public example key, refused in %s", c.Env))
+	}
+	if c.AppleTokenKey.isExample() {
+		errs = append(errs, fmt.Errorf("APPLE_TOKEN_KEY is the public example key, refused in %s", c.Env))
+	}
+	if c.AppleTokenKeyPrevious.isExample() {
+		errs = append(errs, fmt.Errorf("APPLE_TOKEN_KEY_PREVIOUS is the public example key, refused in %s", c.Env))
+	}
+	// Changing the JWT_KEY would then lose the stored tokens.
+	if c.AppleTokenKey.IsSet() && bytes.Equal(c.AppleTokenKey.Reveal(), c.JWTKey.Reveal()) {
+		errs = append(errs, fmt.Errorf("APPLE_TOKEN_KEY is the same as JWT_KEY, refused in %s", c.Env))
 	}
 	return errs
 }

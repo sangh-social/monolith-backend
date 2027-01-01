@@ -12,6 +12,28 @@ type Handlers struct{ service *Service }
 // NewHandlers returns the handlers of service.
 func NewHandlers(service *Service) *Handlers { return &Handlers{service} }
 
+// SignInWithGoogle swaps a Google ID token for a session.
+func (h *Handlers) SignInWithGoogle(ctx context.Context, r api.SignInWithGoogleRequestObject) (api.SignInWithGoogleResponseObject, error) {
+	result, err := h.service.SignInWithGoogle(ctx, r.Body.IdToken, r.Body.Nonce)
+	if err != nil {
+		return nil, err
+	}
+	return api.SignInWithGoogle200JSONResponse{SignedInJSONResponse: signedIn(result)}, nil
+}
+
+// SignInWithApple swaps what Apple gave the app for a session.
+func (h *Handlers) SignInWithApple(ctx context.Context, r api.SignInWithAppleRequestObject) (api.SignInWithAppleResponseObject, error) {
+	proof := AppleProof{IdentityToken: r.Body.IdentityToken, Code: r.Body.AuthorizationCode, Nonce: r.Body.Nonce}
+	if r.Body.FullName != nil {
+		proof.FullName = *r.Body.FullName
+	}
+	result, err := h.service.SignInWithApple(ctx, proof)
+	if err != nil {
+		return nil, err
+	}
+	return api.SignInWithApple200JSONResponse{SignedInJSONResponse: signedIn(result)}, nil
+}
+
 // StartEmailSignIn emails a login code.
 func (h *Handlers) StartEmailSignIn(ctx context.Context, r api.StartEmailSignInRequestObject) (api.StartEmailSignInResponseObject, error) {
 	if err := h.service.SendCode(ctx, string(r.Body.Email)); err != nil {

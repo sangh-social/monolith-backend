@@ -46,14 +46,6 @@ func (s *server) GetAppConfig(context.Context, api.GetAppConfigRequestObject) (a
 // one deletes it here.
 type notBuilt struct{}
 
-func (notBuilt) SignInWithApple(context.Context, api.SignInWithAppleRequestObject) (api.SignInWithAppleResponseObject, error) {
-	return nil, apperr.NotFound()
-}
-
-func (notBuilt) SignInWithGoogle(context.Context, api.SignInWithGoogleRequestObject) (api.SignInWithGoogleResponseObject, error) {
-	return nil, apperr.NotFound()
-}
-
 func (notBuilt) CheckHandleAvailable(context.Context, api.CheckHandleAvailableRequestObject) (api.CheckHandleAvailableResponseObject, error) {
 	return nil, apperr.NotFound()
 }

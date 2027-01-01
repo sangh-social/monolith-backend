@@ -132,16 +132,24 @@ func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) er
 }
 
 const createUser = `-- name: CreateUser :exec
-INSERT INTO authn.users (id, created_at) VALUES ($1, $2)
+INSERT INTO authn.users (id, name, provider_photo_url, created_at)
+VALUES ($1, $2, $3, $4)
 `
 
 type CreateUserParams struct {
-	ID  uuid.UUID
-	Now time.Time
+	ID               uuid.UUID
+	Name             *string
+	ProviderPhotoUrl *string
+	Now              time.Time
 }
 
 func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) error {
-	_, err := q.db.Exec(ctx, createUser, arg.ID, arg.Now)
+	_, err := q.db.Exec(ctx, createUser,
+		arg.ID,
+		arg.Name,
+		arg.ProviderPhotoUrl,
+		arg.Now,
+	)
 	return err
 }
 
@@ -419,6 +427,21 @@ func (q *Queries) RotateRefreshToken(ctx context.Context, arg RotateRefreshToken
 		arg.ExpiresAt,
 		arg.ID,
 	)
+	return err
+}
+
+const saveAppleToken = `-- name: SaveAppleToken :exec
+UPDATE authn.auth_identities SET apple_refresh_token_enc = $1
+WHERE provider = 'apple' AND provider_id = $2
+`
+
+type SaveAppleTokenParams struct {
+	AppleRefreshTokenEnc []byte
+	ProviderID           string
+}
+
+func (q *Queries) SaveAppleToken(ctx context.Context, arg SaveAppleTokenParams) error {
+	_, err := q.db.Exec(ctx, saveAppleToken, arg.AppleRefreshTokenEnc, arg.ProviderID)
 	return err
 }
 

@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sangh-social/monolith-backend/internal/api/apitest"
+	"github.com/sangh-social/monolith-backend/internal/authn/authntest"
 	"github.com/sangh-social/monolith-backend/internal/platform/appversion"
 	"github.com/sangh-social/monolith-backend/internal/platform/config"
 	"github.com/sangh-social/monolith-backend/internal/platform/db"
@@ -31,9 +32,15 @@ var (
 type testServer struct {
 	api  *fiber.App
 	logs *bytes.Buffer
+	web  *authntest.Providers
 }
 
 func newServer(t *testing.T, database *db.DB, internal string) testServer {
+	t.Helper()
+	return newServerWith(t, database, internal, func(*config.Config) {})
+}
+
+func newServerWith(t *testing.T, database *db.DB, internal string, change func(*config.Config)) testServer {
 	t.Helper()
 	logs := &bytes.Buffer{}
 	cfg := config.Config{
@@ -41,12 +48,14 @@ func newServer(t *testing.T, database *db.DB, internal string) testServer {
 		AndroidMinVersion: appVersion(t, "1.2.0"), AndroidLatestVersion: appVersion(t, "1.4.0"),
 		IOSMinVersion: appVersion(t, "1.3.0"), IOSLatestVersion: appVersion(t, "1.4.1"),
 	}
+	change(&cfg)
 	log := logging.New(logs, slog.LevelDebug, "json", version)
+	web := authntest.New(t)
 	mailer, err := NewMailer(t.Context(), cfg, log)
 	require.NoError(t, err)
-	app, err := API(cfg, log, version, database, mailer)
+	app, err := API(cfg, log, version, database, mailer, web)
 	require.NoError(t, err)
-	return testServer{app, logs}
+	return testServer{app, logs, web}
 }
 
 func appVersion(t *testing.T, s string) appversion.Version {

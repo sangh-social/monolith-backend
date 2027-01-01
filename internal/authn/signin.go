@@ -27,6 +27,12 @@ type identity struct {
 	provider      string
 	providerID    string
 	verifiedEmail string // empty if there is none; an unverified email never links
+
+	// Saved only on a new account, so signing in never undoes what the user chose.
+	name     *string
+	photoURL *string
+
+	appleToken []byte // encrypted; only from Apple
 }
 
 // SignIn is the result of signing in.
@@ -41,14 +47,22 @@ type SignIn struct {
 // There is one account per verified email, whatever the way to sign in (AUTH-09).
 func (s *Service) signIn(ctx context.Context, tx *db.Tx, id identity) (SignIn, error) {
 	q := store.New(tx)
-	if id.verifiedEmail != "" {
-		if err := q.LockEmail(ctx, id.verifiedEmail); err != nil {
-			return SignIn{}, fmt.Errorf("lock email: %w", err)
-		}
+	lock := id.verifiedEmail
+	if lock == "" { // two first sign-ins at once must still make one account
+		lock = id.provider + ":" + id.providerID
+	}
+	if err := q.LockEmail(ctx, lock); err != nil {
+		return SignIn{}, fmt.Errorf("lock email: %w", err)
 	}
 	userID, created, err := s.account(ctx, q, id)
 	if err != nil {
 		return SignIn{}, err
+	}
+	if id.appleToken != nil { // Apple gives one at every sign-in; the newest is kept
+		err := q.SaveAppleToken(ctx, store.SaveAppleTokenParams{ProviderID: id.providerID, AppleRefreshTokenEnc: id.appleToken})
+		if err != nil {
+			return SignIn{}, fmt.Errorf("save apple token: %w", err)
+		}
 	}
 	user, err := q.LockUser(ctx, userID)
 	if err != nil {
@@ -75,6 +89,20 @@ func (s *Service) signIn(ctx context.Context, tx *db.Tx, id identity) (SignIn, e
 	return SignIn{Tokens: tokens, User: me, Restored: restored, created: created}, nil
 }
 
+// signInWithProvider signs in someone that Google or Apple has vouched for.
+func (s *Service) signInWithProvider(ctx context.Context, id identity) (SignIn, error) {
+	var result SignIn
+	err := s.db.InTx(ctx, func(tx *db.Tx) (err error) {
+		result, err = s.signIn(ctx, tx, id)
+		return err
+	})
+	if err != nil {
+		return SignIn{}, err
+	}
+	s.logNew(ctx, result)
+	return result, nil
+}
+
 // account returns the user an identity belongs to. A new identity is linked to the
 // account that has its verified email, or else to a new account.
 func (s *Service) account(ctx context.Context, q *store.Queries, id identity) (userID uuid.UUID, created bool, err error) {
@@ -98,7 +126,8 @@ func (s *Service) account(ctx context.Context, q *store.Queries, id identity) (u
 		if userID, err = uuid.NewV7(); err != nil {
 			return uuid.Nil, false, fmt.Errorf("make user id: %w", err)
 		}
-		if err := q.CreateUser(ctx, store.CreateUserParams{ID: userID, Now: now}); err != nil {
+		err := q.CreateUser(ctx, store.CreateUserParams{ID: userID, Name: id.name, ProviderPhotoUrl: id.photoURL, Now: now})
+		if err != nil {
 			return uuid.Nil, false, fmt.Errorf("create user: %w", err)
 		}
 	} else if err != nil {

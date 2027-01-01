@@ -2,6 +2,7 @@ package authn
 
 import (
 	"log/slog"
+	"net/http"
 
 	"github.com/sangh-social/monolith-backend/internal/platform/clock"
 	"github.com/sangh-social/monolith-backend/internal/platform/config"
@@ -27,6 +28,12 @@ type Deps struct {
 	// who review the app for the stores cannot read our inbox. Both may be unset.
 	ReviewEmail string
 	ReviewCode  config.Secret
+
+	// A provider without settings answers 503. Web carries our requests to Google
+	// and Apple; tests answer them there.
+	GoogleClientIDs []string
+	Apple           AppleSettings
+	Web             http.RoundTripper
 }
 
 // Service is the module's public API.
@@ -39,14 +46,19 @@ type Service struct {
 	signer  signer
 	codes   codeHasher
 	review  reviewAccount
+	google  provider
+	apple   appleClient
 }
 
 // New returns the module.
 func New(d Deps) *Service {
+	web := newProviderWeb(d.Web)
 	return &Service{
 		db: d.DB, now: d.Now, log: d.Log, limiter: d.Limiter, mailer: d.Mailer,
 		signer: newSigner(d.Now, d.Key, d.PreviousKey),
 		codes:  newCodeHasher(d.Key),
 		review: reviewAccount{email: cleanEmail(d.ReviewEmail), code: d.ReviewCode.Reveal()},
+		google: newProvider(providerGoogle, googleIssuer, googleKeysURL, d.GoogleClientIDs, d.Now, web),
+		apple:  newAppleClient(d.Apple, d.Now, web),
 	}
 }

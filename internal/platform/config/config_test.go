@@ -2,7 +2,12 @@ package config
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
 	"encoding/base64"
+	"encoding/pem"
 	"errors"
 	"log/slog"
 	"maps"
@@ -68,6 +73,8 @@ func TestLoadDefaults(t *testing.T) {
 	require.Equal(t, localDB, c.DatabaseURL.Reveal())
 	require.Empty(t, c.Host)
 	require.Empty(t, c.QueueURL, "handlers run in-process")
+	require.Empty(t, c.GoogleClientIDs, "Google sign-in is off")
+	require.Empty(t, c.AppleClientID, "Apple sign-in is off")
 	require.Equal(t, uint16(8080), c.Port)
 	require.Equal(t, "0.0.0", c.AndroidMinVersion.String())
 	require.Equal(t, "0.0.0", c.IOSLatestVersion.String())
@@ -118,6 +125,97 @@ func TestLoadEmailSettings(t *testing.T) {
 			require.True(t, c.AllowsDevToken())
 			require.Equal(t, tc.code, c.ReviewAccountCode.Reveal())
 		})
+	}
+}
+
+func appleVars(t *testing.T) map[string]string {
+	t.Helper()
+	return map[string]string{
+		"APP_ENV": "dev", "JWT_KEY": testKey("a"), "DATABASE_URL": localDB,
+		"APPLE_CLIENT_ID": "com.example.sangh", "APPLE_TEAM_ID": "TEAM123456", "APPLE_KEY_ID": "KEY1234567",
+		"APPLE_PRIVATE_KEY": p8(t, elliptic.P256()), "APPLE_TOKEN_KEY": testKey("b"), "APPLE_TOKEN_KEY_PREVIOUS": testKey("c"),
+	}
+}
+
+// p8 returns a new key in the form Apple gives it.
+func p8(t *testing.T, curve elliptic.Curve) string {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(curve, rand.Reader)
+	require.NoError(t, err)
+	raw, err := x509.MarshalPKCS8PrivateKey(key)
+	require.NoError(t, err)
+	return string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: raw}))
+}
+
+func TestLoadAppleSettings(t *testing.T) {
+	t.Parallel()
+	c, err := load(t.Context(), appleVars(t), missingFile(t), noSSM(t))
+	require.NoError(t, err)
+	require.NotNil(t, c.ApplePrivateKey.Reveal())
+
+	for name, tc := range map[string]struct {
+		change map[string]string
+		want   string
+	}{
+		"only one": {
+			map[string]string{"APPLE_CLIENT_ID": "", "APPLE_TEAM_ID": "", "APPLE_PRIVATE_KEY": "", "APPLE_TOKEN_KEY": "", "APPLE_TOKEN_KEY_PREVIOUS": ""},
+			"APPLE_CLIENT_ID is not set, but other APPLE_ settings are\nAPPLE_TEAM_ID is not set, but other APPLE_ settings are\n" +
+				"APPLE_PRIVATE_KEY is not set, but other APPLE_ settings are\nAPPLE_TOKEN_KEY is not set, but other APPLE_ settings are",
+		},
+		"every one wrong": {
+			map[string]string{"APPLE_CLIENT_ID": "sangh", "APPLE_TEAM_ID": "team", "APPLE_KEY_ID": "key", "APPLE_PRIVATE_KEY": "hunter2", "APPLE_TOKEN_KEY": "aHVudGVyMg=="}, //nolint:gosec // fake
+			"APPLE_PRIVATE_KEY: not the text of a .p8 file\nAPPLE_TOKEN_KEY: decodes to 7 bytes, needs at least 32\n" +
+				"APPLE_CLIENT_ID is not a bundle id, such as com.example.app\n" +
+				"APPLE_TEAM_ID is not 10 capital letters and digits\nAPPLE_KEY_ID is not 10 capital letters and digits",
+		},
+		"another kind of key": {
+			map[string]string{"APPLE_PRIVATE_KEY": p8(t, elliptic.P384())},
+			"APPLE_PRIVATE_KEY: not an ES256 private key",
+		},
+		"a broken key": {
+			map[string]string{"APPLE_PRIVATE_KEY": "-----BEGIN PRIVATE KEY-----\naHVudGVyMg==\n-----END PRIVATE KEY-----\n"},
+			"APPLE_PRIVATE_KEY: not an ES256 private key",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			vars := appleVars(t)
+			maps.Copy(vars, tc.change)
+			_, err := load(t.Context(), vars, missingFile(t), noSSM(t))
+			require.EqualError(t, err, tc.want)
+		})
+	}
+}
+
+// The .p8 file goes on one line in .env, as .env.example says.
+func TestLoadAppleKeyFromDotenv(t *testing.T) {
+	t.Parallel()
+	vars := appleVars(t)
+	var file strings.Builder
+	for name, value := range vars {
+		file.WriteString(name + `="` + strings.ReplaceAll(value, "\n", `\n`) + "\"\n")
+	}
+	c, err := load(t.Context(), nil, writeDotenv(t, file.String()), noSSM(t))
+	require.NoError(t, err)
+	require.NotNil(t, c.ApplePrivateKey.Reveal())
+}
+
+func TestLoadGoogleClientIDs(t *testing.T) {
+	t.Parallel()
+	const ios, web = "1-ios.apps.googleusercontent.com", "1-web.apps.googleusercontent.com"
+	for ids, ok := range map[string]bool{
+		ios: true, ios + "," + web: true, ios + ", " + web: false, ios + ",": false, "GOCSPX-hunter2": false,
+	} {
+		c, err := load(t.Context(), map[string]string{
+			"APP_ENV": "dev", "JWT_KEY": testKey("a"), "DATABASE_URL": localDB, "GOOGLE_CLIENT_IDS": ids,
+		}, missingFile(t), noSSM(t))
+		if !ok {
+			require.ErrorContains(t, err, "GOOGLE_CLIENT_IDS is not a list", ids)
+			require.NotContains(t, err.Error(), "hunter2")
+			continue
+		}
+		require.NoError(t, err)
+		require.Equal(t, strings.Split(ids, ","), c.GoogleClientIDs)
 	}
 }
 
@@ -240,6 +338,34 @@ func TestUnsafeValuesRefusedWhenDeployed(t *testing.T) {
 			require.ErrorContains(t, err, "ORIGIN_SECRET is required in "+string(e))
 			require.ErrorContains(t, err, "JWT_KEY is the public example key")
 			require.ErrorContains(t, err, "JWT_KEY_PREVIOUS is the public example key")
+		})
+	}
+}
+
+func TestAppleTokenKeysRefusedWhenDeployed(t *testing.T) {
+	t.Parallel()
+	example, err := godotenv.Read(examplePath)
+	require.NoError(t, err)
+	for name, tc := range map[string]struct{ key, previous, want string }{
+		"example":          {example["JWT_KEY"], testKey("c"), "APPLE_TOKEN_KEY is the public example key, refused in production"},
+		"example previous": {testKey("b"), example["JWT_KEY"], "APPLE_TOKEN_KEY_PREVIOUS is the public example key, refused in production"},
+		"same as JWT_KEY":  {testKey("a"), testKey("c"), "APPLE_TOKEN_KEY is the same as JWT_KEY, refused in production"},
+		"its own":          {testKey("b"), testKey("c"), ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			vars := appleVars(t)
+			maps.Copy(vars, map[string]string{
+				"APP_ENV": "production", "DATABASE_URL": remoteDB, "ORIGIN_SECRET": headerSecret, "INTERNAL_SECRET": headerSecret,
+				"QUEUE_URL": queueURL, "MAIL_FROM": "login@example.com",
+				"APPLE_TOKEN_KEY": tc.key, "APPLE_TOKEN_KEY_PREVIOUS": tc.previous,
+			})
+			_, err := load(t.Context(), vars, missingFile(t), ssmReturns(nil))
+			if tc.want == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.EqualError(t, err, tc.want)
 		})
 	}
 }

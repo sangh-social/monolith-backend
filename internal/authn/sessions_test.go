@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sangh-social/monolith-backend/internal/authn/authntest"
 	"github.com/sangh-social/monolith-backend/internal/platform/caller"
 	"github.com/sangh-social/monolith-backend/internal/platform/config"
 	"github.com/sangh-social/monolith-backend/internal/platform/db"
@@ -23,16 +24,19 @@ type fixture struct {
 	time  time.Time
 	logs  *bytes.Buffer
 	inbox *inbox
+	web   *authntest.Providers
 }
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
-	f := &fixture{time: noon, logs: &bytes.Buffer{}, inbox: &inbox{}}
+	f := &fixture{time: noon, logs: &bytes.Buffer{}, inbox: &inbox{}, web: authntest.New(t)}
 	log := logging.New(f.logs, slog.LevelDebug, "json", "test")
 	d, now := testdb.New(t), func() time.Time { return f.time }
 	f.Service = New(Deps{
 		DB: d, Now: now, Log: log, Limiter: ratelimit.New(d, now, ratelimit.DefaultRules()), Mailer: f.inbox,
 		Key: newKey, PreviousKey: oldKey, ReviewEmail: reviewer, ReviewCode: config.NewSecret(reviewCode),
+		GoogleClientIDs: []string{"2-web.apps.googleusercontent.com", authntest.GoogleClientID},
+		Apple:           appleSettings(t), Web: f.web,
 	})
 	return f
 }
