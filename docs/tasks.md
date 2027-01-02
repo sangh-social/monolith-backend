@@ -142,9 +142,16 @@ Starts after B9. A1 to A3 run against the backend on your machine, so they do no
 | [x] | **A0 App standards** | Agree the app's own choices before any code: structure, state, errors, storage, testing, flavors, release. Start from `docs/reference/technical-architecture.md` | none | `mobile-app/docs/app-standards.md` is agreed |
 | [x] | **A1 App skeleton** | Flutter project, dev/staging/prod flavors, theme from the colour palette, navigation, CI | none | The app opens on a real Android phone |
 | [x] | **A2 API client** | Generated Dart client, token storage, one refresh at a time, error handling (branch on `code`, never on `message`; show `request_id` on unexpected errors so testers can quote it), `X-App-Version` and `X-Platform` on every request, update screen | AUTH-06 | The app stays signed in after its access token expires |
-| [ ] | **A3 Email sign-in and onboarding** | Email and code screens, age, handle, name and bio, empty feed. Needs B11a, which builds the endpoints for age, handle, name and bio | AUTH-02 to 05 | A new user reaches the empty feed on a real phone |
+| [x] | **A3 Email sign-in and onboarding** | Email and code screens, age, handle and name, empty feed. The design leaves the bio to the profile (A5). Needs B11a | AUTH-02 to 05 | A new user reaches the empty feed on a real phone |
 | [ ] | **A4 Google and Apple sign-in** | Both buttons, with nonce. Needs B10, and B12b for the iPhone, which can only reach the staging backend | AUTH-01, AUTH-09 | Google works on Android; Google and Apple work on an iPhone |
-| [ ] | **A5 Settings** | Edit profile, sign out, delete account. Needs B11b | AUTH-04, 05, 06, 08 | All three work on a real phone |
+| [ ] | **A5 Settings** | Edit profile with bio, sign out, delete account. Needs B11b | AUTH-04, 05, 06, 08 | All three work on a real phone |
+
+Notes from A3:
+
+- **A4:** `EmailScreen` marks where the Google and Apple buttons go. The design puts them above the email field, with an "or" line.
+- **A5:** `SessionCubit.signOut()` exists and also works without a network. The feed still needs the design's profile button.
+- **Phase 2:** the empty feed leaves out the design's buttons for creating and joining a group.
+- **Every form:** a field that keeps the focus while it is read-only opens the keyboard again afterwards, over the error. Call `closeKeyboard()` first. Only a real phone showed this.
 
 **Phase demo:** a new user signs up on a real Android phone and a real iPhone, against staging, and reaches an empty feed.
 
@@ -162,6 +169,8 @@ Split into tasks when the phase before is nearly finished, so the list uses what
 ## To sort out
 
 - [ ] The API specification's error example shows `"request_id": "01J..."`; it is a UUID, such as `"0192..."`. Update the original document first, then the copy.
+- [ ] Before the store release: the Terms and Privacy pages, and their line on the sign-in screen, which A3 left out.
+- [ ] Give the dismissible "new version" notice of the app a task; the update screen of A2 covers only versions that are too old.
 - [ ] Choose the local photo storage for development (Phase 3).
 - [ ] The database design says the role catalogue lives in the Group module; topic 10 moved it to `authz`. Update the original document first, then the copy (before Phase 2).
 - [ ] Allowed values: topic 7 says `text` + `CHECK`, the database design says `text` domains. sqlc turns domain columns into `any` unless each domain has an override in `sqlc.yaml`. Choose one, then fix the other document (before Phase 2).
