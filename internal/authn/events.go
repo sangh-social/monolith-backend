@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sangh-social/monolith-backend/internal/authn/internal/store"
 	"github.com/sangh-social/monolith-backend/internal/platform/outbox"
@@ -30,7 +31,8 @@ func (s *Service) Subscriptions() []outbox.Subscription {
 // revokeApple disconnects a deleted account from Apple (AUTH-10) and forgets its
 // token. If the user is back, it does nothing.
 //
-// The user can still come back while Apple is being asked. Then the old token is
+// The account is checked again before each token. The user can still come back while
+// Apple is being asked about one, for at most providerTimeout. Then that token is
 // forgotten all the same, because it is revoked, and a new one from that sign-in
 // stays. Revoking a token twice is harmless, so this can be repeated at any point.
 func (s *Service) revokeApple(ctx context.Context, e outbox.Event) error {
@@ -39,12 +41,16 @@ func (s *Service) revokeApple(ctx context.Context, e outbox.Event) error {
 		return err
 	}
 	q := store.New(s.db)
-	rows, err := q.AppleTokensToRevoke(ctx, deleted.UserID)
-	if err != nil {
-		return fmt.Errorf("read apple tokens: %w", err)
-	}
 	var failed, damaged []error // one bad token does not stop the others
-	for _, row := range rows {
+	for after := ""; ; {
+		row, err := q.NextAppleToken(ctx, store.NextAppleTokenParams{UserID: deleted.UserID, After: after})
+		if errors.Is(err, pgx.ErrNoRows) {
+			break
+		}
+		if err != nil {
+			return errors.Join(append(failed, fmt.Errorf("read apple token: %w", err))...)
+		}
+		after = row.ProviderID
 		token, err := s.apple.tokens.open(row.AppleRefreshTokenEnc, row.ProviderID)
 		if err != nil && !errors.Is(err, errNoSealKey) {
 			damaged = append(damaged, err)

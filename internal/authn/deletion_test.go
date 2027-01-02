@@ -143,7 +143,8 @@ func TestAppleAnswersToRevoke(t *testing.T) {
 		answer authntest.Answer
 		logged string // empty when the job is done
 	}{
-		"token already invalid": {authntest.Answer{Status: http.StatusBadRequest, Body: `{"error":"invalid_grant"}`}, ""},
+		"token already invalid": {authntest.Answer{Status: http.StatusOK}, ""},
+		"our id is wrong":       {authntest.Answer{Status: http.StatusBadRequest, Body: `{"error":"invalid_grant"}`}, "invalid_grant"},
 		"our key is wrong":      {authntest.Answer{Status: http.StatusBadRequest, Body: `{"error":"invalid_client"}`}, "invalid_client"},
 		"bad request":           {authntest.Answer{Status: http.StatusBadRequest, Body: `{"error":"invalid_request"}`}, "invalid_request"},
 		"unreachable":           {authntest.Answer{}, "connection refused"},
@@ -240,6 +241,26 @@ func TestEveryAppleTokenIsRevoked(t *testing.T) {
 	require.Equal(t, "refresh-apple-two", f.web.Revokes()[0].Get("token"))
 	_, _, failed = f.job(t)
 	require.True(t, failed, "only the damaged one is left")
+}
+
+func TestReturnBetweenTwoRevokes(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.signInByApple(t, nil)
+	result, err := f.apple(t, map[string]any{"sub": "apple-two"}, "apple-two")
+	require.NoError(t, err)
+	var back SignIn
+	f.web.Before(revokePath, func() { back = f.signInByEmail(t, asha) })
+	require.NoError(t, f.DeleteMe(f.as(t, result.Tokens)))
+	require.True(t, back.Restored)
+	require.Len(t, f.web.Revokes(), 1, "only the one Apple was being asked about")
+	require.Equal(t, "refresh-apple-asha", f.web.Revokes()[0].Get("token"))
+	var left string
+	require.NoError(t, f.db.QueryRow(t.Context(),
+		"SELECT provider_id FROM authn.auth_identities WHERE apple_refresh_token_enc IS NOT NULL").Scan(&left))
+	require.Equal(t, "apple-two", left)
+	_, done, _ := f.job(t)
+	require.True(t, done)
 }
 
 func TestReturnBeforeTheRevoke(t *testing.T) {

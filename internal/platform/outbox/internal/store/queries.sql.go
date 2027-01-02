@@ -71,8 +71,8 @@ func (q *Queries) DeleteEvents(ctx context.Context, eventIds []uuid.UUID) error 
 
 const finishDelivery = `-- name: FinishDelivery :exec
 UPDATE platform.outbox_deliveries
-SET attempts = attempts + 1, done_at = $1, last_error = NULL
-WHERE event_id = $2 AND handler = $3 AND done_at IS NULL AND failed_at IS NULL
+SET attempts = attempts + 1, done_at = $1, failed_at = NULL, last_error = NULL
+WHERE event_id = $2 AND handler = $3 AND done_at IS NULL
 `
 
 type FinishDeliveryParams struct {
@@ -81,7 +81,8 @@ type FinishDeliveryParams struct {
 	Handler string
 }
 
-// A Call holds no lock, so a repeat may have finished first. That one counts.
+// A Call holds no lock, so a repeat may have finished first, and the delivery may
+// have been given up in the meantime. Once the work is done, done is the truth.
 func (q *Queries) FinishDelivery(ctx context.Context, arg FinishDeliveryParams) error {
 	_, err := q.db.Exec(ctx, finishDelivery, arg.DoneAt, arg.EventID, arg.Handler)
 	return err
@@ -157,7 +158,8 @@ type GiveUpRow struct {
 	RequestID *string
 }
 
-// Skips a delivery that is running right now.
+// Skips a Handler that is running right now. A running Call holds no lock, so it may
+// be given up; FinishDelivery corrects that if it then succeeds.
 func (q *Queries) GiveUp(ctx context.Context, arg GiveUpParams) ([]GiveUpRow, error) {
 	rows, err := q.db.Query(ctx, giveUp, arg.FailedAt, arg.CreatedBefore, arg.PageSize)
 	if err != nil {

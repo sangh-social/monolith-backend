@@ -132,25 +132,23 @@ func (a appleClient) exchange(ctx context.Context, code, userID string) (string,
 	return answer.RefreshToken, nil
 }
 
-// revoke ends a refresh token. One that Apple no longer accepts counts as ended.
-// Any other answer is an error that may pass, also invalid_client, which means our
-// own key or ids are wrong and lasts until someone corrects the settings.
+// revoke ends a refresh token. Apple answers 200 also for one that had already
+// ended. Any other answer is an error, and the token must be kept: invalid_client and
+// invalid_grant usually mean that our own key or ids are wrong, which lasts until
+// someone corrects the settings.
 func (a appleClient) revoke(ctx context.Context, refreshToken string) error {
 	res, err := a.post(ctx, appleRevokeURL, url.Values{"token": {refreshToken}, "token_type_hint": {"refresh_token"}})
 	if err != nil {
 		return err
 	}
 	defer func() { _ = res.Body.Close() }()
-	if res.StatusCode == http.StatusOK { // also for a token that was revoked before
+	if res.StatusCode == http.StatusOK {
 		return nil
 	}
 	var answer struct {
 		Error string `json:"error"`
 	}
 	_ = json.NewDecoder(res.Body).Decode(&answer) // an outage may send a web page; the status says enough
-	if answer.Error == "invalid_grant" {
-		return nil
-	}
 	return errProviderUnavailable.WithCause(fmt.Errorf("apple answered %d %q", res.StatusCode, shorten(answer.Error)))
 }
 

@@ -33,40 +33,6 @@ func (q *Queries) ActiveSession(ctx context.Context, arg ActiveSessionParams) (b
 	return onboarded, err
 }
 
-const appleTokensToRevoke = `-- name: AppleTokensToRevoke :many
-SELECT i.provider_id, i.apple_refresh_token_enc FROM authn.auth_identities i
-JOIN authn.users u ON u.id = i.user_id
-WHERE i.user_id = $1 AND i.provider = 'apple' AND i.apple_refresh_token_enc IS NOT NULL
-  AND u.status = 'deleted'
-ORDER BY i.provider_id
-`
-
-type AppleTokensToRevokeRow struct {
-	ProviderID           string
-	AppleRefreshTokenEnc []byte
-}
-
-// None if the account is not deleted, because it then still needs them.
-func (q *Queries) AppleTokensToRevoke(ctx context.Context, userID uuid.UUID) ([]AppleTokensToRevokeRow, error) {
-	rows, err := q.db.Query(ctx, appleTokensToRevoke, userID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []AppleTokensToRevokeRow{}
-	for rows.Next() {
-		var i AppleTokensToRevokeRow
-		if err := rows.Scan(&i.ProviderID, &i.AppleRefreshTokenEnc); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const cancelLoginCodes = `-- name: CancelLoginCodes :exec
 UPDATE authn.login_codes SET used_at = $1::timestamptz
 WHERE email_hash = $2 AND used_at IS NULL
@@ -536,6 +502,33 @@ func (q *Queries) NewestLoginCodeTime(ctx context.Context, emailHash []byte) (ti
 	var created_at time.Time
 	err := row.Scan(&created_at)
 	return created_at, err
+}
+
+const nextAppleToken = `-- name: NextAppleToken :one
+SELECT i.provider_id, i.apple_refresh_token_enc FROM authn.auth_identities i
+JOIN authn.users u ON u.id = i.user_id
+WHERE i.user_id = $1 AND i.provider = 'apple' AND i.apple_refresh_token_enc IS NOT NULL
+  AND u.status = 'deleted' AND i.provider_id > $2
+ORDER BY i.provider_id LIMIT 1
+`
+
+type NextAppleTokenParams struct {
+	UserID uuid.UUID
+	After  string
+}
+
+type NextAppleTokenRow struct {
+	ProviderID           string
+	AppleRefreshTokenEnc []byte
+}
+
+// The next token to revoke, by provider_id. None if the account is not deleted,
+// because it then still needs them.
+func (q *Queries) NextAppleToken(ctx context.Context, arg NextAppleTokenParams) (NextAppleTokenRow, error) {
+	row := q.db.QueryRow(ctx, nextAppleToken, arg.UserID, arg.After)
+	var i NextAppleTokenRow
+	err := row.Scan(&i.ProviderID, &i.AppleRefreshTokenEnc)
+	return i, err
 }
 
 const replaceRefreshToken = `-- name: ReplaceRefreshToken :exec

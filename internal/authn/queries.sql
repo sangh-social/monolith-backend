@@ -152,13 +152,14 @@ WHERE email_hash = @email_hash AND used_at IS NULL;
 UPDATE authn.auth_identities SET apple_refresh_token_enc = @apple_refresh_token_enc
 WHERE provider = 'apple' AND provider_id = @provider_id;
 
--- name: AppleTokensToRevoke :many
--- None if the account is not deleted, because it then still needs them.
+-- name: NextAppleToken :one
+-- The next token to revoke, by provider_id. None if the account is not deleted,
+-- because it then still needs them.
 SELECT i.provider_id, i.apple_refresh_token_enc FROM authn.auth_identities i
 JOIN authn.users u ON u.id = i.user_id
 WHERE i.user_id = @user_id AND i.provider = 'apple' AND i.apple_refresh_token_enc IS NOT NULL
-  AND u.status = 'deleted'
-ORDER BY i.provider_id;
+  AND u.status = 'deleted' AND i.provider_id > @after
+ORDER BY i.provider_id LIMIT 1;
 
 -- name: ClearAppleToken :exec
 -- Only the token that was revoked: signing in may have saved a new one since.

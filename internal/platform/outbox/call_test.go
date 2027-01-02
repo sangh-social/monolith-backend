@@ -3,6 +3,7 @@ package outbox
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -87,7 +88,7 @@ func TestCallIsRecordedAfterItsTime(t *testing.T) {
 	require.True(t, f.delivery(t, "call").Done)
 }
 
-// Two messages for one delivery can run at once. The first result stays.
+// Two messages for one delivery can run at once. Success counts, whichever ends first.
 func TestRepeatedCallAtTheSameTime(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -95,7 +96,7 @@ func TestRepeatedCallAtTheSameTime(t *testing.T) {
 		want   delivery
 	}{
 		"both succeed":     {nil, delivery{Attempts: 1, Done: true}},
-		"one is given up":  {Permanent(errBoom), delivery{Attempts: 1, LastError: "boom", Failed: true}},
+		"one is given up":  {Permanent(errBoom), delivery{Attempts: 2, Done: true}},
 		"one fails, later": {errBoom, delivery{Attempts: 2, Done: true}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -113,6 +114,28 @@ func TestRepeatedCallAtTheSameTime(t *testing.T) {
 			require.NoError(t, f.Run(t.Context(), f.queue.sent[0], false))
 			require.Equal(t, 2, calls)
 			require.Equal(t, tc.want, f.delivery(t, "call"))
+		})
+	}
+}
+
+func TestCallGivenUpWhileItRuns(t *testing.T) {
+	t.Parallel()
+	for name, result := range map[string]error{"succeeds": nil, "fails": errBoom} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var f *fixture
+			f = setupCall(t, func(ctx context.Context, _ Event) error {
+				n, err := f.GiveUp(ctx)
+				require.NoError(t, err)
+				require.Equal(t, 1, n)
+				return result
+			})
+			f.add(t)
+			f.time = f.time.Add(keep + time.Second)
+			require.ErrorIs(t, f.Run(t.Context(), f.queue.sent[0], false), result)
+			d := f.delivery(t, "call")
+			require.Equal(t, result == nil, d.Done)
+			require.Equal(t, result != nil, d.Failed)
 		})
 	}
 }
