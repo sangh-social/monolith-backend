@@ -129,6 +129,16 @@ SELECT EXISTS (SELECT 1 FROM authn.users WHERE handle = @handle::citext AND id <
 UPDATE authn.users SET status = 'active', deleted_at = NULL WHERE id = @id
 RETURNING *;
 
+-- name: DeleteUser :exec
+UPDATE authn.users SET status = 'deleted', deleted_at = @now::timestamptz WHERE id = @id;
+
+-- name: EndAllSessions :exec
+UPDATE authn.sessions SET revoked_at = @now::timestamptz
+WHERE user_id = @user_id AND revoked_at IS NULL;
+
+-- name: DeleteAllDevices :exec
+DELETE FROM authn.devices WHERE user_id = @user_id;
+
 -- name: Identities :many
 SELECT provider, verified_email FROM authn.auth_identities
 WHERE user_id = @user_id
@@ -141,6 +151,21 @@ WHERE email_hash = @email_hash AND used_at IS NULL;
 -- name: SaveAppleToken :exec
 UPDATE authn.auth_identities SET apple_refresh_token_enc = @apple_refresh_token_enc
 WHERE provider = 'apple' AND provider_id = @provider_id;
+
+-- name: NextAppleToken :one
+-- The next token to revoke, by provider_id. None if the account is not deleted,
+-- because it then still needs them.
+SELECT i.provider_id, i.apple_refresh_token_enc FROM authn.auth_identities i
+JOIN authn.users u ON u.id = i.user_id
+WHERE i.user_id = @user_id AND i.provider = 'apple' AND i.apple_refresh_token_enc IS NOT NULL
+  AND u.status = 'deleted' AND i.provider_id > @after
+ORDER BY i.provider_id LIMIT 1;
+
+-- name: ClearAppleToken :exec
+-- Only the token that was revoked: signing in may have saved a new one since.
+UPDATE authn.auth_identities SET apple_refresh_token_enc = NULL
+WHERE provider = 'apple' AND provider_id = @provider_id
+  AND apple_refresh_token_enc = @revoked::bytea;
 
 -- name: LockPushToken :exec
 -- Until the transaction ends, others that register the same push token wait, so

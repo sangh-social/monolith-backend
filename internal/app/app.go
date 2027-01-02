@@ -19,6 +19,7 @@ import (
 	"github.com/sangh-social/monolith-backend/internal/platform/db"
 	"github.com/sangh-social/monolith-backend/internal/platform/httpx"
 	"github.com/sangh-social/monolith-backend/internal/platform/mail"
+	"github.com/sangh-social/monolith-backend/internal/platform/outbox"
 	"github.com/sangh-social/monolith-backend/internal/platform/ratelimit"
 )
 
@@ -35,13 +36,16 @@ type deepHealth struct {
 
 // API returns the public API. Routes added after RequireOrigin answer only to
 // CloudFront. web carries our requests to Google and Apple.
-func API(cfg config.Config, log *slog.Logger, version string, database *db.DB, mailer mail.Mailer, web http.RoundTripper) (*fiber.App, error) {
+func API(cfg config.Config, log *slog.Logger, version string, database *db.DB, mailer mail.Mailer, queue outbox.Queue, web http.RoundTripper) (*fiber.App, error) {
 	spec, err := api.GetSpec()
 	if err != nil {
 		return nil, fmt.Errorf("load the API spec: %w", err)
 	}
 	limiter := ratelimit.New(database, clock.System, ratelimit.DefaultRules())
-	accounts := newAccounts(cfg, log, database, limiter, mailer, web)
+	_, accounts, err := newModules(cfg, log, database, queue, limiter, mailer, web)
+	if err != nil {
+		return nil, err
+	}
 	validate, err := httpx.Validate(spec, accounts.Authenticate)
 	if err != nil {
 		return nil, err
@@ -66,9 +70,18 @@ func API(cfg config.Config, log *slog.Logger, version string, database *db.DB, m
 	return router, nil
 }
 
-func newAccounts(cfg config.Config, log *slog.Logger, database *db.DB, limiter *ratelimit.Limiter, mailer mail.Mailer, web http.RoundTripper) *authn.Service {
+// newModules returns the modules, and the outbox with all their handlers. The API and
+// the worker both use it: the API saves a delivery for each handler it knows, and
+// the worker runs it. A nil queue runs handlers in this process.
+func newModules(cfg config.Config, log *slog.Logger, database *db.DB, queue outbox.Queue, limiter *ratelimit.Limiter, mailer mail.Mailer, web http.RoundTripper) (*outbox.Outbox, *authn.Service, error) {
+	jobs := outbox.New(database, queue, clock.System, log)
+	accounts := newAccounts(cfg, log, database, jobs, limiter, mailer, web)
+	return jobs, accounts, jobs.Register(accounts.Subscriptions()...)
+}
+
+func newAccounts(cfg config.Config, log *slog.Logger, database *db.DB, jobs *outbox.Outbox, limiter *ratelimit.Limiter, mailer mail.Mailer, web http.RoundTripper) *authn.Service {
 	return authn.New(authn.Deps{
-		DB: database, Now: clock.System, Log: log, Limiter: limiter, Mailer: mailer,
+		DB: database, Now: clock.System, Log: log, Limiter: limiter, Mailer: mailer, Jobs: jobs,
 		Key: cfg.JWTKey, PreviousKey: cfg.JWTKeyPrevious,
 		ReviewEmail: cfg.ReviewAccountEmail, ReviewCode: cfg.ReviewAccountCode,
 		GoogleClientIDs: cfg.GoogleClientIDs,
@@ -88,12 +101,20 @@ func NewMailer(ctx context.Context, cfg config.Config, log *slog.Logger) (mail.M
 	return mail.NewSES(ctx, cfg.MailFrom)
 }
 
+// NewQueue returns SQS, or nil if no queue is set.
+func NewQueue(ctx context.Context, cfg config.Config) (outbox.Queue, error) {
+	if cfg.QueueURL == "" {
+		return nil, nil //nolint:nilnil // no queue is a valid setting
+	}
+	return outbox.NewSQS(ctx, cfg.QueueURL)
+}
+
 // DevToken returns an access token for email, creating the account if needed.
 func DevToken(ctx context.Context, cfg config.Config, log *slog.Logger, database *db.DB, email string) (string, error) {
 	if !cfg.AllowsDevToken() {
 		return "", fmt.Errorf("tokens without a login code are not allowed in %s", cfg.Env)
 	}
-	result, err := newAccounts(cfg, log, database, nil, nil, nil).SignInForDev(ctx, email)
+	result, err := newAccounts(cfg, log, database, nil, nil, nil, nil).SignInForDev(ctx, email)
 	return result.Tokens.Access, err
 }
 

@@ -15,9 +15,11 @@ WHERE d.event_id = @event_id AND d.handler = @handler AND d.done_at IS NULL AND 
 FOR UPDATE OF d NOWAIT;
 
 -- name: FinishDelivery :exec
+-- A Call holds no lock, so a repeat may have finished first, and the delivery may
+-- have been given up in the meantime. Once the work is done, done is the truth.
 UPDATE platform.outbox_deliveries
-SET attempts = attempts + 1, done_at = @done_at, last_error = NULL
-WHERE event_id = @event_id AND handler = @handler;
+SET attempts = attempts + 1, done_at = @done_at, failed_at = NULL, last_error = NULL
+WHERE event_id = @event_id AND handler = @handler AND done_at IS NULL;
 
 -- name: RecordFailure :exec
 -- failed_at stays null when the delivery will be tried again.
@@ -35,7 +37,8 @@ ORDER BY d.event_id, d.handler
 LIMIT @page_size;
 
 -- name: GiveUp :many
--- Skips a delivery that is running right now.
+-- Skips a Handler that is running right now. A running Call holds no lock, so it may
+-- be given up; FinishDelivery corrects that if it then succeeds.
 UPDATE platform.outbox_deliveries d
 SET failed_at = @failed_at
 FROM (

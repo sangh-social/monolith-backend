@@ -15,6 +15,7 @@ import (
 	"github.com/sangh-social/monolith-backend/internal/platform/config"
 	"github.com/sangh-social/monolith-backend/internal/platform/db"
 	"github.com/sangh-social/monolith-backend/internal/platform/logging"
+	"github.com/sangh-social/monolith-backend/internal/platform/outbox"
 	"github.com/sangh-social/monolith-backend/internal/platform/ratelimit"
 	"github.com/sangh-social/monolith-backend/internal/platform/testdb"
 )
@@ -25,6 +26,7 @@ type fixture struct {
 	logs  *bytes.Buffer
 	inbox *inbox
 	web   *authntest.Providers
+	jobs  *outbox.Outbox // runs handlers at once; its Resend tries failed ones again
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -32,12 +34,14 @@ func newFixture(t *testing.T) *fixture {
 	f := &fixture{time: noon, logs: &bytes.Buffer{}, inbox: &inbox{}, web: authntest.New(t)}
 	log := logging.New(f.logs, slog.LevelDebug, "json", "test")
 	d, now := testdb.New(t), func() time.Time { return f.time }
+	f.jobs = outbox.New(d, nil, now, log)
 	f.Service = New(Deps{
-		DB: d, Now: now, Log: log, Limiter: ratelimit.New(d, now, ratelimit.DefaultRules()), Mailer: f.inbox,
+		DB: d, Now: now, Log: log, Limiter: ratelimit.New(d, now, ratelimit.DefaultRules()), Mailer: f.inbox, Jobs: f.jobs,
 		Key: newKey, PreviousKey: oldKey, ReviewEmail: reviewer, ReviewCode: config.NewSecret(reviewCode),
 		GoogleClientIDs: []string{"2-web.apps.googleusercontent.com", authntest.GoogleClientID},
 		Apple:           appleSettings(t), Web: f.web,
 	})
+	require.NoError(t, f.jobs.Register(f.Subscriptions()...))
 	return f
 }
 

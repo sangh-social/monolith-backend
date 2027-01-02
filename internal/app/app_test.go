@@ -53,7 +53,7 @@ func newServerWith(t *testing.T, database *db.DB, internal string, change func(*
 	web := authntest.New(t)
 	mailer, err := NewMailer(t.Context(), cfg, log)
 	require.NoError(t, err)
-	app, err := API(cfg, log, version, database, mailer, web)
+	app, err := API(cfg, log, version, database, mailer, nil, web)
 	require.NoError(t, err)
 	return testServer{app, logs, web}
 }
@@ -94,7 +94,7 @@ func (s testServer) do(t *testing.T, method, path, body string, headers map[stri
 		apitest.Require(t, req, res)
 	}
 	var got map[string]any
-	if res.StatusCode == http.StatusNoContent {
+	if res.StatusCode == http.StatusNoContent || res.StatusCode == http.StatusAccepted {
 		return answer{res.StatusCode, res.Header, got}
 	}
 	require.NoError(t, json.NewDecoder(res.Body).Decode(&got))
@@ -169,15 +169,6 @@ func TestBadRequestListsEveryField(t *testing.T) {
 
 	res = s.do(t, http.MethodPost, "/auth/email/verify", body, nil)
 	require.Equal(t, http.StatusForbidden, res.status, "the origin is checked first")
-}
-
-func TestNotBuiltYet(t *testing.T) {
-	t.Parallel()
-	s := newServer(t, testdb.New(t), internalSecret)
-	_, tokens := signIn(t, s, "asha@example.com")
-	res := s.do(t, http.MethodPost, "/me/deletion", `{"confirm":"DELETE"}`, withToken(tokens.Access))
-	require.Equal(t, http.StatusNotFound, res.status)
-	require.Equal(t, "not_found", res.error(t)["code"])
 }
 
 func TestDeepHealth(t *testing.T) {

@@ -5,7 +5,6 @@ import (
 
 	"github.com/sangh-social/monolith-backend/internal/api"
 	"github.com/sangh-social/monolith-backend/internal/authn"
-	"github.com/sangh-social/monolith-backend/internal/platform/apperr"
 	"github.com/sangh-social/monolith-backend/internal/platform/config"
 )
 
@@ -16,7 +15,6 @@ type authnHandlers = authn.Handlers
 // for its own operations; server embeds them.
 type server struct {
 	*authnHandlers
-	notBuilt
 	cfg     config.Config
 	version string
 }
@@ -40,12 +38,4 @@ func (s *server) GetAppConfig(context.Context, api.GetAppConfigRequestObject) (a
 			LatestVersion: s.cfg.IOSLatestVersion.String(),
 		},
 	}, nil
-}
-
-// notBuilt answers 404 for the operations no module has yet. The task that builds
-// one deletes it here.
-type notBuilt struct{}
-
-func (notBuilt) DeleteMe(context.Context, api.DeleteMeRequestObject) (api.DeleteMeResponseObject, error) {
-	return nil, apperr.NotFound()
 }

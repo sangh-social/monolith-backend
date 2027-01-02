@@ -224,7 +224,7 @@ func TestWorkerSweepsEveryTable(t *testing.T) {
 	t.Parallel()
 	d := testdb.New(t)
 	logs := &bytes.Buffer{}
-	server, err := Worker(t.Context(), config.Config{}, logging.New(logs, slog.LevelDebug, "json", version), version, d)
+	server, err := Worker(t.Context(), config.Config{}, logging.New(logs, slog.LevelDebug, "json", version), version, d, nil)
 	require.NoError(t, err)
 	old := time.Now().Add(-8 * 24 * time.Hour) //nolint:forbidigo // the worker uses the real clock
 	_, err = d.Exec(t.Context(), `
@@ -248,7 +248,7 @@ func TestWorkerSweepsEveryTable(t *testing.T) {
 
 func TestWorkerHealth(t *testing.T) {
 	t.Parallel()
-	server, err := Worker(t.Context(), config.Config{QueueURL: "https://queue"}, slog.New(slog.DiscardHandler), version, unreachable(t))
+	server, err := Worker(t.Context(), config.Config{QueueURL: "https://queue"}, slog.New(slog.DiscardHandler), version, unreachable(t), nil)
 	require.NoError(t, err)
 	res := workerHealth(t, server)
 	require.Equal(t, http.StatusOK, res, "it does not need the database")

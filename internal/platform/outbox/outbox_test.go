@@ -477,4 +477,7 @@ func TestRegisterRefusesMistakes(t *testing.T) {
 	require.NoError(t, o.Register(ok, Subscription{Event: "c.d", Name: "h", Handler: write}))
 	require.ErrorContains(t, o.Register(ok), "registered twice")
 	require.ErrorContains(t, o.Register(Subscription{Event: "a.b", Name: "x"}), "incomplete")
+	call := func(context.Context, Event) error { return nil }
+	require.ErrorContains(t, o.Register(Subscription{Event: "a.b", Name: "x", Handler: write, Call: call}), "incomplete")
+	require.NoError(t, o.Register(Subscription{Event: "a.b", Name: "x", Call: call}))
 }

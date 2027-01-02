@@ -116,6 +116,15 @@ func (h *Handlers) DeleteMyPhoto(ctx context.Context, _ api.DeleteMyPhotoRequest
 	return api.DeleteMyPhoto204Response{}, nil
 }
 
+// DeleteMe deletes the account. There are no groups to hand over before Phase 2, so
+// without_handover changes nothing yet.
+func (h *Handlers) DeleteMe(ctx context.Context, _ api.DeleteMeRequestObject) (api.DeleteMeResponseObject, error) {
+	if err := h.service.DeleteMe(ctx); err != nil {
+		return nil, err
+	}
+	return api.DeleteMe202Response{}, nil
+}
+
 // RegisterDevice saves the phone's push token.
 func (h *Handlers) RegisterDevice(ctx context.Context, r api.RegisterDeviceRequestObject) (api.RegisterDeviceResponseObject, error) {
 	err := h.service.RegisterDevice(ctx, Device{ID: r.Id, PushToken: r.Body.FcmToken, Platform: string(r.Body.Platform)})

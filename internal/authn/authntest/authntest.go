@@ -46,6 +46,8 @@ type Providers struct {
 	keyFetches int
 	broken     map[string]Answer
 	exchanges  []url.Values
+	revokes    []url.Values
+	before     map[string]func()
 }
 
 // Answer replaces what a provider normally answers.
@@ -62,7 +64,7 @@ func New(t *testing.T) *Providers {
 	require.NoError(t, err)
 	other, err := otherKey()
 	require.NoError(t, err)
-	return &Providers{key: key, other: other, keyID: "key-1", broken: map[string]Answer{}}
+	return &Providers{key: key, other: other, keyID: "key-1", broken: map[string]Answer{}, before: map[string]func(){}}
 }
 
 // Break makes requests to a path, such as /auth/token, get answer.
@@ -98,6 +100,20 @@ func (p *Providers) Exchanges() []url.Values {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.exchanges
+}
+
+// Revokes returns the forms sent to Apple's revoke endpoint.
+func (p *Providers) Revokes() []url.Values {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.revokes
+}
+
+// Before runs f once, while the next request to path waits for its answer.
+func (p *Providers) Before(path string, f func()) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.before[path] = f
 }
 
 // GoogleToken returns an ID token of a Google user. changes are put over its usual
@@ -163,7 +179,12 @@ func (p *Providers) Forge(t *testing.T, token string) string {
 func (p *Providers) RoundTrip(r *http.Request) (*http.Response, error) {
 	p.mu.Lock()
 	hang := p.broken[r.URL.Path].Hang
+	before := p.before[r.URL.Path]
+	delete(p.before, r.URL.Path)
 	p.mu.Unlock()
+	if before != nil {
+		before()
+	}
 	if hang {
 		<-r.Context().Done()
 		return nil, r.Context().Err()
@@ -195,6 +216,11 @@ func (p *Providers) RoundTrip(r *http.Request) (*http.Response, error) {
 			}
 			answer.Body = body
 		}
+	case "POST https://appleid.apple.com/auth/revoke": // the answer has no body
+		if err := r.ParseForm(); err != nil {
+			return nil, err
+		}
+		p.revokes = append(p.revokes, r.PostForm)
 	default:
 		return nil, errors.New("unexpected request to " + r.URL.String())
 	}

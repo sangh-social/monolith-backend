@@ -254,7 +254,7 @@ Schema change: `idempotency_keys` gains `request_hash`; `status` is dropped.
 | Part | Choice | Why |
 | --- | --- | --- |
 | Outbox events | At-least-once delivery; the handler's database changes commit in the same transaction that marks the event done, so database effects happen once; push and email may rarely repeat | SQS can't deliver exactly once |
-| Parallel workers | `FOR UPDATE NOWAIT` on the delivery row. A busy delivery is reported as failed, so SQS keeps its message | One handler never runs twice at the same time, and handlers of one event never wait for each other |
+| Parallel workers | `FOR UPDATE NOWAIT` on the delivery row. A busy delivery is reported as failed, so SQS keeps its message | One handler never runs twice at the same time, and handlers of one event never wait for each other. A handler that calls an outside service (`outbox.Call`, topic 12) is the exception: it holds no lock, so it can |
 | Scheduled jobs | Lock group, then proposal, then check it's still open; a repeat run does nothing | EventBridge can fire twice |
 
 ## 9. Authentication and sessions
@@ -287,6 +287,8 @@ Schema: `sessions` keeps `previous_hash` with `rotated_at`, and gains a nullable
 | Nonce | The app generates a random nonce, the provider embeds its hash, the server checks it (lowercase hex SHA-256); spec adds `nonce` to both requests |
 | Email code | 6 digits, 10 min, single use, cancelled after 5 wrong tries, HMAC with a key derived from `JWT_KEY` (changing it only cancels codes already sent); a new code cancels the old one; resend after 30 s; 5 per email and 200 per IP per hour (topic 13); same reply whether or not the account exists. Sent during the request, not through the outbox, which would store the code as plain text; if sending fails, the answer is 503 and the hourly limit does not count it. The code is deleted only if the email was certainly not sent; after a timeout it may still arrive |
 | One account per email | Signing in by any method with a verified email already in use signs into that account and links the new identity to it (AUTH-09). Unverified emails never link. Apple "Hide my email" relay addresses match nothing, so they create a new account |
+| Deletion | One transaction sets `status` and `deleted_at`, ends all sessions, deletes all devices and saves `user.deleted`. Handle, name, age, `onboarded_at` and the 30-day handle wait stay, so a restored account needs no onboarding |
+| Apple after deletion | A background job revokes the Apple refresh token and then clears it, so deletion never waits for Apple. Before each token it checks that the account is still deleted. If the user comes back while Apple is being asked about one (at most 3 s), only that token is cleared, never a newer one. Every answer but 200 keeps the token and is retried |
 | Status | Suspended: sign-in refused (403 `account_suspended`); sessions ended (their requests get 401 `unauthenticated`). Deleted: sign-in restores with `restored: true` |
 | Onboarding gate | Until age, handle and name are all set, only these work: `GET` and `PATCH /me`, `DELETE /me/photo`, `POST /me/deletion`, `GET /handles/{handle}/available`, `POST /onboarding/age` and logout. Any other operation that needs a session answers 403 `onboarding_required`, so a new one is closed unless it is added to `beforeOnboarding` in `authn`. Checked with the session, in the same query |
 | Onboarding done | The steps come in any order. `onboarded_at` is set once, in the transaction of the last step |
@@ -414,7 +416,7 @@ From the docs: outbox in the same transaction, SQS, a separate `sangh-worker` La
 | Storage | `outbox` stores each event **once**. `outbox_deliveries` (PK `event_id` + `handler`; `attempts`, `last_error`, `done_at`, `failed_at`) has one row per registered handler, saved with the event | The outbox is a true record of what happened; who reacts is tracked separately | One outbox row per job; one handler run for all jobs |
 | Dispatch | After commit, one SQS message per registered handler: `{event_id, handler}` | Each job retries and fails on its own; a broken push sender doesn't repeat or block photo moves | One message per event |
 | Run once | The handler's database changes and its `done_at` commit in one transaction; a repeat message finds it done and skips | Database effects happen once | — |
-| Calls to outside services | Not inside that transaction (topic 8). A second kind of handler, which calls out first and then marks the delivery done, comes with its first user | A push or email may rarely repeat, but holds no locks | — |
+| Calls to outside services | Not inside that transaction (topic 8). The second kind of handler, `outbox.Call`, runs outside any transaction, and its delivery is marked done afterwards. It gets the same retries, time limit and log lines. Nothing stops two messages from running it at once, so a repeat must do no harm. If one is given up while it runs and then succeeds, it counts as done | A push or email may rarely repeat, but holds no locks | Keeping the row locked during the call |
 | Done | An event is done when none of its deliveries is unfinished. The daily sweep resends unfinished ones after 15 minutes, and gives up (`failed_at`, alert) when the event is 7 days old | Nothing is lost, and nothing is resent for ever | — |
 | New subscribers | Registering a handler is enough; it gets events from then on, not older ones | Maps onto SNS or Kafka later | — |
 
@@ -424,7 +426,8 @@ From the docs: outbox in the same transaction, SQS, a separate `sangh-worker` La
 | --- | --- | --- |
 | Temporary (network, FCM 5xx) | Reported in the batch response; SQS retries after 30 s, 2 min, 8 min and 30 min, set by the worker per message; 5 tries, then the dead-letter queue and an alert | Built-in retry |
 | Panic, or a handler this build does not know | Treated as temporary | Runs once the bug is fixed or the deploy is finished |
-| Permanent (bad payload) | Not retried: delivery marked `failed_at` with the error; alert | Retrying can't help and hides bugs |
+| Permanent (bad payload, a saved token that is damaged) | Not retried: delivery marked `failed_at` with the error; alert | Retrying can't help and hides bugs |
+| Our own settings are missing or refused (Apple's `invalid_client` or `invalid_grant`, a key that is not set) | Treated as temporary, so it alerts after 5 tries, and the sweep keeps trying for 7 days | Runs by itself once someone corrects the settings |
 | Target already gone | A push for a deleted post does nothing and counts as success | Normal with reordering |
 | Time limits | 10 s per handler, 50 s per batch; messages not reached are logged and reported as failed | Lambda ends the worker at 60 s |
 | Batches | 5 messages per run, partial failure reporting | One bad message doesn't retry the others; 5 × 10 s fits the time limit |
@@ -494,7 +497,7 @@ From the docs: outbox in the same transaction, SQS, a separate `sangh-worker` La
 | Unit | Pure logic: `authz` table tests across every combination, governance routing, handle and invite code rules, role catalogue snapshot (no Docker) |
 | Service | Service methods against real Postgres: rules, transactions, events written |
 | API | Full HTTP stack in-process; every response validated against the spec |
-| Spec coverage | Fails if any operationId has no API test |
+| Spec coverage | A full run of `internal/app` fails if any operationId has no API test that gets a success answer |
 | Concurrency | Many goroutines released at once (simultaneous votes, last seat, vote vs schedule); invariants checked: seats never exceeded, one result, no deadlock |
 | Visibility agreement | SQL list filters equal the Go rule for every combination (topic 10) |
 | Fuzz | Cursors, invite codes, handles, refresh tokens; short runs in CI |

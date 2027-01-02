@@ -17,6 +17,10 @@ const sealKeyIDLen = 4
 // a new key needs no number of its own.
 type sealer struct{ keys []sealKey } // the first one encrypts
 
+// errNoSealKey can be fixed in the settings. Any other failure to open a token
+// means the token itself is damaged.
+var errNoSealKey = errors.New("its key is not in the settings")
+
 type sealKey struct{ id, key []byte }
 
 func newSealer(key, previous config.Key) sealer {
@@ -46,8 +50,7 @@ func (s sealer) seal(token, appleUser string) ([]byte, error) {
 	return append(bytes.Clone(s.keys[0].id), text...), nil
 }
 
-// open decrypts what seal returned for the same Apple user. B11b uses it to revoke
-// the token.
+// open decrypts what seal returned for the same Apple user.
 func (s sealer) open(sealed []byte, appleUser string) (string, error) {
 	for _, k := range s.keys {
 		text, ok := bytes.CutPrefix(sealed, k.id)
@@ -64,7 +67,7 @@ func (s sealer) open(sealed []byte, appleUser string) (string, error) {
 		}
 		return string(token), nil
 	}
-	return "", errors.New("open apple token: its key is not in the settings")
+	return "", fmt.Errorf("open apple token: %w", errNoSealKey)
 }
 
 // box adds the random nonce itself, in front of the encrypted text.

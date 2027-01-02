@@ -48,6 +48,23 @@ func (q *Queries) CancelLoginCodes(ctx context.Context, arg CancelLoginCodesPara
 	return err
 }
 
+const clearAppleToken = `-- name: ClearAppleToken :exec
+UPDATE authn.auth_identities SET apple_refresh_token_enc = NULL
+WHERE provider = 'apple' AND provider_id = $1
+  AND apple_refresh_token_enc = $2::bytea
+`
+
+type ClearAppleTokenParams struct {
+	ProviderID string
+	Revoked    []byte
+}
+
+// Only the token that was revoked: signing in may have saved a new one since.
+func (q *Queries) ClearAppleToken(ctx context.Context, arg ClearAppleTokenParams) error {
+	_, err := q.db.Exec(ctx, clearAppleToken, arg.ProviderID, arg.Revoked)
+	return err
+}
+
 const countWrongTry = `-- name: CountWrongTry :exec
 UPDATE authn.login_codes SET attempts = attempts + 1 WHERE id = $1
 `
@@ -153,6 +170,15 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) error {
 	return err
 }
 
+const deleteAllDevices = `-- name: DeleteAllDevices :exec
+DELETE FROM authn.devices WHERE user_id = $1
+`
+
+func (q *Queries) DeleteAllDevices(ctx context.Context, userID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteAllDevices, userID)
+	return err
+}
+
 const deleteDevice = `-- name: DeleteDevice :exec
 DELETE FROM authn.devices WHERE id = $1 AND user_id = $2
 `
@@ -241,6 +267,35 @@ func (q *Queries) DeleteOldSessions(ctx context.Context, arg DeleteOldSessionsPa
 	var count int64
 	err := row.Scan(&count)
 	return count, err
+}
+
+const deleteUser = `-- name: DeleteUser :exec
+UPDATE authn.users SET status = 'deleted', deleted_at = $1::timestamptz WHERE id = $2
+`
+
+type DeleteUserParams struct {
+	Now time.Time
+	ID  uuid.UUID
+}
+
+func (q *Queries) DeleteUser(ctx context.Context, arg DeleteUserParams) error {
+	_, err := q.db.Exec(ctx, deleteUser, arg.Now, arg.ID)
+	return err
+}
+
+const endAllSessions = `-- name: EndAllSessions :exec
+UPDATE authn.sessions SET revoked_at = $1::timestamptz
+WHERE user_id = $2 AND revoked_at IS NULL
+`
+
+type EndAllSessionsParams struct {
+	Now    time.Time
+	UserID uuid.UUID
+}
+
+func (q *Queries) EndAllSessions(ctx context.Context, arg EndAllSessionsParams) error {
+	_, err := q.db.Exec(ctx, endAllSessions, arg.Now, arg.UserID)
+	return err
 }
 
 const endSession = `-- name: EndSession :exec
@@ -447,6 +502,33 @@ func (q *Queries) NewestLoginCodeTime(ctx context.Context, emailHash []byte) (ti
 	var created_at time.Time
 	err := row.Scan(&created_at)
 	return created_at, err
+}
+
+const nextAppleToken = `-- name: NextAppleToken :one
+SELECT i.provider_id, i.apple_refresh_token_enc FROM authn.auth_identities i
+JOIN authn.users u ON u.id = i.user_id
+WHERE i.user_id = $1 AND i.provider = 'apple' AND i.apple_refresh_token_enc IS NOT NULL
+  AND u.status = 'deleted' AND i.provider_id > $2
+ORDER BY i.provider_id LIMIT 1
+`
+
+type NextAppleTokenParams struct {
+	UserID uuid.UUID
+	After  string
+}
+
+type NextAppleTokenRow struct {
+	ProviderID           string
+	AppleRefreshTokenEnc []byte
+}
+
+// The next token to revoke, by provider_id. None if the account is not deleted,
+// because it then still needs them.
+func (q *Queries) NextAppleToken(ctx context.Context, arg NextAppleTokenParams) (NextAppleTokenRow, error) {
+	row := q.db.QueryRow(ctx, nextAppleToken, arg.UserID, arg.After)
+	var i NextAppleTokenRow
+	err := row.Scan(&i.ProviderID, &i.AppleRefreshTokenEnc)
+	return i, err
 }
 
 const replaceRefreshToken = `-- name: ReplaceRefreshToken :exec

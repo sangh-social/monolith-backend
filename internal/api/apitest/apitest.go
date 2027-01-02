@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"slices"
 	"sync"
 	"testing"
 
@@ -47,10 +48,40 @@ var timestamp = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z
 func Require(t testing.TB, req *http.Request, res *http.Response) {
 	t.Helper()
 	require.NoError(t, Check(req, res), "%s %s answered %d", req.Method, req.URL.Path, res.StatusCode)
+	if res.StatusCode < http.StatusBadRequest {
+		c, err := load()
+		require.NoError(t, err)
+		route, _, err := c.router.FindRoute(req)
+		require.NoError(t, err)
+		tested.Store(route.Operation.OperationID, true)
+	}
+}
+
+// tested holds the operationIds that Require has seen succeed.
+var tested sync.Map
+
+// Untested lists the operations in the spec that no test in this process has called
+// with success. Refused requests do not count, because one loop can send those to
+// every operation.
+func Untested() ([]string, error) {
+	c, err := load()
+	if err != nil {
+		return nil, err
+	}
+	var missing []string
+	for _, item := range c.spec.Paths.Map() {
+		for _, op := range item.Operations() {
+			if _, ok := tested.Load(op.OperationID); !ok {
+				missing = append(missing, op.OperationID)
+			}
+		}
+	}
+	slices.Sort(missing)
+	return missing, nil
 }
 
 // Check compares the status, headers and body of res with the spec. A path outside
-// the spec, or a 404 the operation does not list, must still be a proper error.
+// the spec must still be a proper error.
 func Check(req *http.Request, res *http.Response) error {
 	c, err := load()
 	if err != nil {
@@ -75,8 +106,7 @@ func Check(req *http.Request, res *http.Response) error {
 		})),
 	}
 	route, params, err := c.router.FindRoute(req)
-	unlisted := err == nil && res.StatusCode == http.StatusNotFound && route.Operation.Responses.Status(http.StatusNotFound) == nil
-	if err != nil || unlisted {
+	if err != nil {
 		if res.StatusCode < http.StatusBadRequest {
 			return fmt.Errorf("the spec has no %s %s", req.Method, req.URL.Path)
 		}

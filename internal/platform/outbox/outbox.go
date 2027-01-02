@@ -4,7 +4,8 @@
 // Each handler registered for the event gets its own delivery row and its own
 // message, so handlers succeed, fail and retry on their own. A handler's database
 // changes and its delivery's done_at commit together, so they happen once even
-// when a message arrives twice.
+// when a message arrives twice. A handler that calls an outside service is a Call
+// instead: it holds no locks, and may rarely run twice.
 package outbox
 
 import (
@@ -58,17 +59,26 @@ func (e Event) Decode(v any) error {
 }
 
 // Handler reacts to an event. It may run again after a failure or a deadlock, so
-// it must change nothing except through tx: no email, push or HTTP call. Events
+// it must change nothing except through tx: no email, push or HTTP call, which need a Call. Events
 // can arrive in any order; load the current state, and return nil if there is
 // nothing left to do. Any error is retried, unless it is Permanent.
 type Handler func(ctx context.Context, tx *db.Tx, e Event) error
 
+// Call is the kind of handler that calls an outside service: a push, an email, an
+// HTTP request. It runs outside any transaction, and its delivery is marked done
+// afterwards. If that fails, or a message arrives twice, it runs again, even at the
+// same time, so a repeat must do no harm. Otherwise the rules of Handler apply.
+type Call func(ctx context.Context, e Event) error
+
 // Subscription connects a handler to an event. Name is saved with every event,
 // so renaming one leaves its unfinished deliveries without a handler.
 type Subscription struct {
-	Event   string
-	Name    string // such as notification.push
+	Event string
+	Name  string // such as notification.push
+
+	// Exactly one of the two.
 	Handler Handler
+	Call    Call
 }
 
 // Message tells the worker to run one handler for one event.
@@ -101,10 +111,10 @@ func New(d *db.DB, queue Queue, now clock.Clock, log *slog.Logger) *Outbox {
 // worker: the API saves a delivery for each handler it knows.
 func (o *Outbox) Register(subs ...Subscription) error {
 	for _, s := range subs {
-		if s.Event == "" || s.Name == "" || s.Handler == nil {
+		if s.Event == "" || s.Name == "" || (s.Handler == nil) == (s.Call == nil) {
 			return fmt.Errorf("incomplete subscription %q to event %q", s.Name, s.Event)
 		}
-		if o.handler(s.Event, s.Name) != nil {
+		if _, found := o.subscription(s.Event, s.Name); found {
 			return fmt.Errorf("handler %q is registered twice for event %q", s.Name, s.Event)
 		}
 		o.subs[s.Event] = append(o.subs[s.Event], s)
@@ -112,13 +122,13 @@ func (o *Outbox) Register(subs ...Subscription) error {
 	return nil
 }
 
-func (o *Outbox) handler(event, name string) Handler {
+func (o *Outbox) subscription(event, name string) (Subscription, bool) {
 	for _, s := range o.subs[event] {
 		if s.Name == name {
-			return s.Handler
+			return s, true
 		}
 	}
-	return nil
+	return Subscription{}, false
 }
 
 // Add saves an event in tx and sends its messages once tx commits. The payload
@@ -179,11 +189,12 @@ func (o *Outbox) Run(ctx context.Context, m Message, lastTry bool) error {
 	start := o.now()
 	var event Event
 	var ran bool
+	var call Call
 
 	jobCtx, cancel := context.WithTimeout(ctx, handlerTimeout)
 	defer cancel()
 	err := o.db.InTx(jobCtx, func(tx *db.Tx) error {
-		ran = false
+		ran, call = false, nil
 		q := store.New(tx)
 		row, err := q.LockDelivery(jobCtx, store.LockDeliveryParams{EventID: m.EventID, Handler: m.Handler})
 		switch {
@@ -200,20 +211,23 @@ func (o *Outbox) Run(ctx context.Context, m Message, lastTry bool) error {
 			// Log lines name the request that caused the event.
 			ctx = logging.WithRequestID(ctx, *row.RequestID)
 		}
-		handle := o.handler(event.Name, m.Handler)
-		if handle == nil {
+		jobCtx := logging.WithRequestID(jobCtx, logging.RequestID(ctx))
+		sub, found := o.subscription(event.Name, m.Handler)
+		if !found {
 			return errUnknownHandler
 		}
-		if err := safely(logging.WithRequestID(jobCtx, logging.RequestID(ctx)), handle, tx, event); err != nil {
+		if sub.Call != nil {
+			call = sub.Call // after this transaction, which must not wait for it
+			return nil
+		}
+		if err := safely(func() error { return sub.Handler(jobCtx, tx, event) }); err != nil {
 			return err
 		}
-		done := o.now()
-		err = q.FinishDelivery(jobCtx, store.FinishDeliveryParams{DoneAt: &done, EventID: m.EventID, Handler: m.Handler})
-		if err != nil {
-			return fmt.Errorf("finish delivery: %w", err)
-		}
-		return nil
+		return o.finish(jobCtx, q, m)
 	})
+	if err == nil && call != nil {
+		err = o.runCall(logging.WithRequestID(jobCtx, logging.RequestID(ctx)), call, event, m)
+	}
 
 	attrs := []any{"event", event.Name, "event_id", m.EventID, "handler", m.Handler, "ms", o.now().Sub(start).Milliseconds()}
 	if err == nil {
@@ -245,6 +259,25 @@ func (o *Outbox) Run(ctx context.Context, m Message, lastTry bool) error {
 		o.log.WarnContext(ctx, "job failed, will be retried", attrs...)
 	}
 	return err
+}
+
+func (o *Outbox) runCall(ctx context.Context, call Call, e Event, m Message) error {
+	if err := safely(func() error { return call(ctx, e) }); err != nil {
+		return err
+	}
+	// Even when the time is up: the call was made, and must not be repeated.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
+	defer cancel()
+	return o.finish(ctx, store.New(o.db), m)
+}
+
+func (o *Outbox) finish(ctx context.Context, q *store.Queries, m Message) error {
+	now := o.now()
+	err := q.FinishDelivery(ctx, store.FinishDeliveryParams{DoneAt: &now, EventID: m.EventID, Handler: m.Handler})
+	if err != nil {
+		return fmt.Errorf("finish delivery: %w", err)
+	}
+	return nil
 }
 
 // recordFailure runs outside the handler's transaction, which has rolled back.
@@ -291,11 +324,11 @@ type panicError struct {
 
 func (e *panicError) Error() string { return fmt.Sprintf("panic: %v", e.value) }
 
-func safely(ctx context.Context, h Handler, tx *db.Tx, e Event) (err error) {
+func safely(run func() error) (err error) {
 	defer func() {
 		if v := recover(); v != nil {
 			err = &panicError{value: v, stack: debug.Stack()}
 		}
 	}()
-	return h(ctx, tx, e)
+	return run()
 }
