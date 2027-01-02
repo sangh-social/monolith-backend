@@ -8,6 +8,7 @@ import (
 	"github.com/sangh-social/monolith-backend/internal/platform/config"
 	"github.com/sangh-social/monolith-backend/internal/platform/db"
 	"github.com/sangh-social/monolith-backend/internal/platform/mail"
+	"github.com/sangh-social/monolith-backend/internal/platform/outbox"
 	"github.com/sangh-social/monolith-backend/internal/platform/ratelimit"
 )
 
@@ -18,6 +19,7 @@ type Deps struct {
 	Log     *slog.Logger
 	Limiter *ratelimit.Limiter
 	Mailer  mail.Mailer
+	Jobs    *outbox.Outbox // register Subscriptions with it
 
 	// Key signs access tokens. Ones signed with PreviousKey are still accepted, so
 	// the key can change without signing everyone out. PreviousKey may be unset.
@@ -43,6 +45,7 @@ type Service struct {
 	log     *slog.Logger
 	limiter *ratelimit.Limiter
 	mailer  mail.Mailer
+	jobs    *outbox.Outbox
 	signer  signer
 	codes   codeHasher
 	review  reviewAccount
@@ -54,7 +57,7 @@ type Service struct {
 func New(d Deps) *Service {
 	web := newProviderWeb(d.Web)
 	return &Service{
-		db: d.DB, now: d.Now, log: d.Log, limiter: d.Limiter, mailer: d.Mailer,
+		db: d.DB, now: d.Now, log: d.Log, limiter: d.Limiter, mailer: d.Mailer, jobs: d.Jobs,
 		signer: newSigner(d.Now, d.Key, d.PreviousKey),
 		codes:  newCodeHasher(d.Key),
 		review: reviewAccount{email: cleanEmail(d.ReviewEmail), code: d.ReviewCode.Reveal()},

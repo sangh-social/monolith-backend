@@ -17,9 +17,10 @@ import (
 )
 
 const (
-	appleIssuer   = "https://appleid.apple.com"
-	appleKeysURL  = appleIssuer + "/auth/keys"
-	appleTokenURL = appleIssuer + "/auth/token"
+	appleIssuer    = "https://appleid.apple.com"
+	appleKeysURL   = appleIssuer + "/auth/keys"
+	appleTokenURL  = appleIssuer + "/auth/token"
+	appleRevokeURL = appleIssuer + "/auth/revoke"
 
 	appleSecretTTL = 5 * time.Minute
 )
@@ -38,7 +39,7 @@ type AppleSettings struct {
 	PreviousTokenKey config.Key
 }
 
-// appleClient checks Apple's tokens and talks to Apple's token endpoint.
+// appleClient checks Apple's tokens and talks to Apple's token endpoints.
 type appleClient struct {
 	provider
 	settings AppleSettings
@@ -95,22 +96,9 @@ func (s *Service) SignInWithApple(ctx context.Context, proof AppleProof) (SignIn
 // exchange swaps an authorization code, which works once and for 5 minutes, for a
 // refresh token of the Apple user userID.
 func (a appleClient) exchange(ctx context.Context, code, userID string) (string, error) {
-	secret, err := a.clientSecret()
+	res, err := a.post(ctx, appleTokenURL, url.Values{"grant_type": {"authorization_code"}, "code": {code}})
 	if err != nil {
 		return "", err
-	}
-	form := url.Values{
-		"client_id": {a.settings.ClientID}, "client_secret": {secret},
-		"grant_type": {"authorization_code"}, "code": {code},
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, appleTokenURL, strings.NewReader(form.Encode()))
-	if err != nil {
-		return "", fmt.Errorf("make apple request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	res, err := a.web.Do(req)
-	if err != nil {
-		return "", errProviderUnavailable.WithCause(err)
 	}
 	defer func() { _ = res.Body.Close() }()
 
@@ -142,6 +130,49 @@ func (a appleClient) exchange(ctx context.Context, code, userID string) (string,
 		return "", errInvalidCode.WithCause(errors.New("the code belongs to another Apple user"))
 	}
 	return answer.RefreshToken, nil
+}
+
+// revoke ends a refresh token. One that Apple no longer accepts counts as ended.
+// Any other answer is an error that may pass, also invalid_client, which means our
+// own key or ids are wrong and lasts until someone corrects the settings.
+func (a appleClient) revoke(ctx context.Context, refreshToken string) error {
+	res, err := a.post(ctx, appleRevokeURL, url.Values{"token": {refreshToken}, "token_type_hint": {"refresh_token"}})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = res.Body.Close() }()
+	if res.StatusCode == http.StatusOK { // also for a token that was revoked before
+		return nil
+	}
+	var answer struct {
+		Error string `json:"error"`
+	}
+	_ = json.NewDecoder(res.Body).Decode(&answer) // an outage may send a web page; the status says enough
+	if answer.Error == "invalid_grant" {
+		return nil
+	}
+	return errProviderUnavailable.WithCause(fmt.Errorf("apple answered %d %q", res.StatusCode, shorten(answer.Error)))
+}
+
+// post sends form to Apple, with the proof that the request is ours. The caller
+// closes the answer's body.
+func (a appleClient) post(ctx context.Context, address string, form url.Values) (*http.Response, error) {
+	secret, err := a.clientSecret()
+	if err != nil {
+		return nil, err
+	}
+	form.Set("client_id", a.settings.ClientID)
+	form.Set("client_secret", secret)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, address, strings.NewReader(form.Encode()))
+	if err != nil {
+		return nil, fmt.Errorf("make apple request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	res, err := a.web.Do(req)
+	if err != nil {
+		return nil, errProviderUnavailable.WithCause(err)
+	}
+	return res, nil
 }
 
 // clientSecret proves to Apple that the request is ours.

@@ -63,10 +63,16 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 			if err != nil {
 				return nil, err
 			}
-			return app.API(cfg, log, version, database, mailer, http.DefaultTransport) //nolint:contextcheck // each request brings its own
+			queue, err := app.NewQueue(ctx, cfg)
+			if err != nil {
+				return nil, err
+			}
+			return app.API(cfg, log, version, database, mailer, queue, http.DefaultTransport) //nolint:contextcheck // each request brings its own
 		})
 	case "worker":
-		return serve(ctx, out, app.Worker)
+		return serve(ctx, out, func(ctx context.Context, cfg config.Config, log *slog.Logger, version string, database *db.DB) (*fiber.App, error) {
+			return app.Worker(ctx, cfg, log, version, database, http.DefaultTransport)
+		})
 	case "version":
 		_, err := fmt.Fprintln(out, version)
 		return err

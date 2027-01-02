@@ -15,9 +15,10 @@ WHERE d.event_id = @event_id AND d.handler = @handler AND d.done_at IS NULL AND 
 FOR UPDATE OF d NOWAIT;
 
 -- name: FinishDelivery :exec
+-- A Call holds no lock, so a repeat may have finished first. That one counts.
 UPDATE platform.outbox_deliveries
 SET attempts = attempts + 1, done_at = @done_at, last_error = NULL
-WHERE event_id = @event_id AND handler = @handler;
+WHERE event_id = @event_id AND handler = @handler AND done_at IS NULL AND failed_at IS NULL;
 
 -- name: RecordFailure :exec
 -- failed_at stays null when the delivery will be tried again.

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strconv"
 	"sync"
 	"time"
@@ -94,22 +95,18 @@ type worker struct {
 }
 
 // Worker returns the server that runs background jobs. It has no public address:
-// on AWS only SQS starts it.
-func Worker(ctx context.Context, cfg config.Config, log *slog.Logger, version string, database *db.DB) (*fiber.App, error) {
-	var queue outbox.Queue
-	var delay delayer
-	if cfg.QueueURL != "" {
-		q, err := outbox.NewSQS(ctx, cfg.QueueURL)
-		if err != nil {
-			return nil, err
-		}
-		queue, delay = q, q
+// on AWS only SQS starts it. web carries our requests to Apple.
+func Worker(ctx context.Context, cfg config.Config, log *slog.Logger, version string, database *db.DB, web http.RoundTripper) (*fiber.App, error) {
+	queue, err := NewQueue(ctx, cfg)
+	if err != nil {
+		return nil, err
 	}
-	// Modules' handlers are registered here, and in the API, from the first module
-	// that has one.
-	jobs := outbox.New(database, queue, clock.System, log)
 	limiter := ratelimit.New(database, clock.System, ratelimit.DefaultRules())
-	accounts := newAccounts(cfg, log, database, limiter, nil, nil) // it sends no email and signs nobody in
+	jobs, accounts, err := newModules(cfg, log, database, queue, limiter, nil, web) // it sends no email yet
+	if err != nil {
+		return nil, err
+	}
+	delay, _ := queue.(delayer)
 	return newWorker(jobs, delay, sweepSteps(jobs, database, clock.System, limiter, accounts), log, version), nil
 }
 

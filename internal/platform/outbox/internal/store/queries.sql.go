@@ -72,7 +72,7 @@ func (q *Queries) DeleteEvents(ctx context.Context, eventIds []uuid.UUID) error 
 const finishDelivery = `-- name: FinishDelivery :exec
 UPDATE platform.outbox_deliveries
 SET attempts = attempts + 1, done_at = $1, last_error = NULL
-WHERE event_id = $2 AND handler = $3
+WHERE event_id = $2 AND handler = $3 AND done_at IS NULL AND failed_at IS NULL
 `
 
 type FinishDeliveryParams struct {
@@ -81,6 +81,7 @@ type FinishDeliveryParams struct {
 	Handler string
 }
 
+// A Call holds no lock, so a repeat may have finished first. That one counts.
 func (q *Queries) FinishDelivery(ctx context.Context, arg FinishDeliveryParams) error {
 	_, err := q.db.Exec(ctx, finishDelivery, arg.DoneAt, arg.EventID, arg.Handler)
 	return err
