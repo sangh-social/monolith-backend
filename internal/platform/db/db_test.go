@@ -153,6 +153,7 @@ func TestConstraintAndIndexNames(t *testing.T) {
 		       || ' ' || c.conname
 		FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace
 		WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'public')
+		  AND c.contype <> 'n' -- NOT NULL, which Postgres names by itself
 		UNION ALL
 		SELECT CASE WHEN i.indisunique THEN 'uq' ELSE 'ix' END || ' ' || r.relname
 		FROM pg_index i JOIN pg_class r ON r.oid = i.indexrelid JOIN pg_namespace n ON n.oid = r.relnamespace
