@@ -20,6 +20,7 @@ type Rule struct {
 type Rules struct {
 	Write          Rule // per user: every request that is not a read
 	LoginCodeEmail Rule // per email
+	HandleCheck    Rule // per user: the only read that counts so far
 
 	// Backstops only: thousands of mobile users can share one address.
 	LoginCodeIP      Rule
@@ -32,6 +33,7 @@ func DefaultRules() Rules {
 	return Rules{
 		Write:            Rule{"write", 60, time.Minute},
 		LoginCodeEmail:   Rule{"login_code_email", 5, time.Hour},
+		HandleCheck:      Rule{"handle_check", 60, time.Minute},
 		LoginCodeIP:      Rule{"login_code_ip", 200, time.Hour},
 		CodeVerifyIP:     Rule{"code_verify_ip", 300, time.Hour},
 		ProviderSignInIP: Rule{"provider_sign_in_ip", 300, time.Hour},

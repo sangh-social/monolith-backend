@@ -29,7 +29,8 @@ func TestValidateChecksTheSession(t *testing.T) {
 	spec, err := openapi3.NewLoader().LoadFromData([]byte(securedSpec))
 	require.NoError(t, err)
 	user := uuid.New()
-	validate, err := Validate(spec, func(ctx context.Context, token string) (context.Context, error) {
+	validate, err := Validate(spec, func(ctx context.Context, operation, token string) (context.Context, error) {
+		require.Equal(t, "a", operation)
 		if token != "good" {
 			return nil, apperr.Unauthenticated("unauthenticated", "Sign in.")
 		}

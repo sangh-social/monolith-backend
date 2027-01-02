@@ -288,9 +288,21 @@ Schema: `sessions` keeps `previous_hash` with `rotated_at`, and gains a nullable
 | Email code | 6 digits, 10 min, single use, cancelled after 5 wrong tries, HMAC with a key derived from `JWT_KEY` (changing it only cancels codes already sent); a new code cancels the old one; resend after 30 s; 5 per email and 200 per IP per hour (topic 13); same reply whether or not the account exists. Sent during the request, not through the outbox, which would store the code as plain text; if sending fails, the answer is 503 and the hourly limit does not count it. The code is deleted only if the email was certainly not sent; after a timeout it may still arrive |
 | One account per email | Signing in by any method with a verified email already in use signs into that account and links the new identity to it (AUTH-09). Unverified emails never link. Apple "Hide my email" relay addresses match nothing, so they create a new account |
 | Status | Suspended: sign-in refused (403 `account_suspended`); sessions ended (their requests get 401 `unauthenticated`). Deleted: sign-in restores with `restored: true` |
-| Onboarding gate | Until age, handle and name are set, only onboarding endpoints work; others 403 `onboarding_required` |
+| Onboarding gate | Until age, handle and name are all set, only these work: `GET` and `PATCH /me`, `DELETE /me/photo`, `POST /me/deletion`, `GET /handles/{handle}/available`, `POST /onboarding/age` and logout. Any other operation that needs a session answers 403 `onboarding_required`, so a new one is closed unless it is added to `beforeOnboarding` in `authn`. Checked with the session, in the same query |
+| Onboarding done | The steps come in any order. `onboarded_at` is set once, in the transaction of the last step |
 | Logout | Ends the session and deletes the device row linked to it, so the phone stops receiving pushes |
 | Review account | If `REVIEW_ACCOUNT_EMAIL` and secret `REVIEW_ACCOUNT_CODE` are set, that email accepts that fixed 6-digit code and no email is sent. The rest is the same: the code must be asked for, lasts 10 minutes and allows 5 wrong tries, and rate limits still apply |
+
+**Handles and devices**
+
+| Part | Choice |
+| --- | --- |
+| Format | 3 to 20 of `a-z`, `0-9`, underscore and dot; no dot at the start or end, and no two in a row. Trimmed and lowercased first. The database checks only the characters and the length |
+| Reserved | Names that could pass for us or clash with links and routes, listed in `authn/handles.go`. Dots and underscores are ignored, so `s.upport` is refused too |
+| Answers | The availability check gives `valid: false` for a bad format, and `available: false` for a reserved or taken handle; the user's own counts as available. `PATCH /me` gives 400 `invalid_input` and 409 `handle_taken` |
+| Changing | Choosing a handle during onboarding is not a change. After it, the first change is free at once, and each change starts a 30-day wait (422 `handle_change_too_soon`). The same handle again is not a change |
+| Old handles | Free for others at once. A deleted account keeps its handle |
+| Devices | Registering links the device to the session. Only the phone knows its push token, so the phone goes to the last user and device id that sent it. Another user's device id with a different token is refused (403 `forbidden`), and the app then makes a new id |
 
 ## 10. Authorization
 
@@ -438,7 +450,7 @@ From the docs: outbox in the same transaction, SQS, a separate `sangh-worker` La
 
 | Part | Choice | Why | Not chosen |
 | --- | --- | --- | --- |
-| Reads | **Not counted** (except search) | Counting makes every GET a database write; cost is capped by API Lambda concurrency, content needs sign-in and membership; AWS WAF rate rules at CloudFront later if abuse appears | 300 reads/min in Postgres (API doc) |
+| Reads | **Not counted** (except search and the handle check) | Counting makes every GET a database write; cost is capped by API Lambda concurrency, content needs sign-in and membership; AWS WAF rate rules at CloudFront later if abuse appears | 300 reads/min in Postgres (API doc) |
 | Refresh | `/auth/refresh` is not counted | Refusing a made-up token is one indexed read, and counting it would be a write; the lock on the session makes its refreshes take turns | A limit per IP (carrier NAT) or per session |
 | IP limits | High, backstop only; IPv6 grouped by /64 | Carrier NAT puts thousands of Indian mobile users behind one IP; a /64 is one device or home | Tight per-IP limits |
 | Storage | `rate_limits` as an `UNLOGGED` table | Much cheaper writes; losing counters on a crash or compute restart is acceptable for ≤ 24 h windows | Logged table; Redis |
@@ -456,10 +468,11 @@ From the docs: outbox in the same transaction, SQS, a separate `sangh-worker` La
 | Code verify | 5 wrong tries per code (on the code row) | 300/hour |
 | Google or Apple sign-in | — | 300/hour |
 | Search | 30/min | — |
+| Handle check | 60/min | — |
 | Invite links | 10/hour | — |
 | Personal invites | 30/day | — |
 | Proposals | 20/day | — |
-| Reads | Not counted | — |
+| Other reads | Not counted | — |
 
 ## 14. Testing
 

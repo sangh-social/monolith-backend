@@ -4,7 +4,7 @@ VALUES (@id, @user_id, @refresh_token_hash, @expires_at, @now);
 
 -- name: ActiveSession :one
 -- Runs on every request. No row means the user must sign in again.
-SELECT s.id FROM authn.sessions s
+SELECT (u.onboarded_at IS NOT NULL)::boolean AS onboarded FROM authn.sessions s
 JOIN authn.users u ON u.id = s.user_id
 WHERE s.id = @id AND s.user_id = @user_id
   AND s.revoked_at IS NULL AND s.expires_at > @now AND u.status = 'active';
@@ -100,6 +100,21 @@ VALUES (@id, @name, @provider_photo_url, @now);
 -- name: LockUser :one
 SELECT * FROM authn.users WHERE id = @id FOR NO KEY UPDATE;
 
+-- name: User :one
+SELECT * FROM authn.users WHERE id = @id;
+
+-- name: SaveProfile :exec
+-- Writes every field, so read the user with LockUser first.
+UPDATE authn.users
+SET handle = @handle, handle_changed_at = @handle_changed_at, name = @name, bio = @bio,
+    photo_media_id = @photo_media_id, provider_photo_url = @provider_photo_url,
+    age_confirmed_at = @age_confirmed_at, onboarded_at = @onboarded_at
+WHERE id = @id;
+
+-- name: HandleTaken :one
+-- A deleted account keeps its handle. The user's own does not count as taken.
+SELECT EXISTS (SELECT 1 FROM authn.users WHERE handle = @handle::citext AND id <> @user_id);
+
 -- name: RestoreUser :one
 UPDATE authn.users SET status = 'active', deleted_at = NULL WHERE id = @id
 RETURNING *;
@@ -116,3 +131,29 @@ WHERE email_hash = @email_hash AND used_at IS NULL;
 -- name: SaveAppleToken :exec
 UPDATE authn.auth_identities SET apple_refresh_token_enc = @apple_refresh_token_enc
 WHERE provider = 'apple' AND provider_id = @provider_id;
+
+-- name: LockPushToken :exec
+-- Until the transaction ends, others that register the same push token wait, so
+-- two devices never try to save it at once.
+SELECT pg_advisory_xact_lock(hashtextextended('authn.push:' || @fcm_token::text, 0));
+
+-- name: LinkDevice :execrows
+UPDATE authn.sessions SET device_id = @device_id::uuid
+WHERE id = @id AND revoked_at IS NULL;
+
+-- name: DeleteMovedDevice :exec
+-- A push token belongs to one phone. Whoever had it before, under another device id
+-- or as another user, is no longer on that phone.
+DELETE FROM authn.devices
+WHERE fcm_token = @fcm_token AND (id <> @id OR user_id <> @user_id);
+
+-- name: SaveDevice :execrows
+-- Changes nothing if the device belongs to someone else.
+INSERT INTO authn.devices (id, user_id, fcm_token, platform, last_seen_at, created_at)
+VALUES (@id, @user_id, @fcm_token, @platform, @now, @now)
+ON CONFLICT (id) DO UPDATE
+SET fcm_token = EXCLUDED.fcm_token, platform = EXCLUDED.platform, last_seen_at = EXCLUDED.last_seen_at
+WHERE devices.user_id = EXCLUDED.user_id;
+
+-- name: DeleteDevice :exec
+DELETE FROM authn.devices WHERE id = @id AND user_id = @user_id;

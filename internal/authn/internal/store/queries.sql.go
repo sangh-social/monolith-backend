@@ -13,7 +13,7 @@ import (
 )
 
 const activeSession = `-- name: ActiveSession :one
-SELECT s.id FROM authn.sessions s
+SELECT (u.onboarded_at IS NOT NULL)::boolean AS onboarded FROM authn.sessions s
 JOIN authn.users u ON u.id = s.user_id
 WHERE s.id = $1 AND s.user_id = $2
   AND s.revoked_at IS NULL AND s.expires_at > $3 AND u.status = 'active'
@@ -26,11 +26,11 @@ type ActiveSessionParams struct {
 }
 
 // Runs on every request. No row means the user must sign in again.
-func (q *Queries) ActiveSession(ctx context.Context, arg ActiveSessionParams) (uuid.UUID, error) {
+func (q *Queries) ActiveSession(ctx context.Context, arg ActiveSessionParams) (bool, error) {
 	row := q.db.QueryRow(ctx, activeSession, arg.ID, arg.UserID, arg.Now)
-	var id uuid.UUID
-	err := row.Scan(&id)
-	return id, err
+	var onboarded bool
+	err := row.Scan(&onboarded)
+	return onboarded, err
 }
 
 const cancelLoginCodes = `-- name: CancelLoginCodes :exec
@@ -153,12 +153,44 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) error {
 	return err
 }
 
+const deleteDevice = `-- name: DeleteDevice :exec
+DELETE FROM authn.devices WHERE id = $1 AND user_id = $2
+`
+
+type DeleteDeviceParams struct {
+	ID     uuid.UUID
+	UserID uuid.UUID
+}
+
+func (q *Queries) DeleteDevice(ctx context.Context, arg DeleteDeviceParams) error {
+	_, err := q.db.Exec(ctx, deleteDevice, arg.ID, arg.UserID)
+	return err
+}
+
 const deleteLoginCode = `-- name: DeleteLoginCode :exec
 DELETE FROM authn.login_codes WHERE id = $1
 `
 
 func (q *Queries) DeleteLoginCode(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.Exec(ctx, deleteLoginCode, id)
+	return err
+}
+
+const deleteMovedDevice = `-- name: DeleteMovedDevice :exec
+DELETE FROM authn.devices
+WHERE fcm_token = $1 AND (id <> $2 OR user_id <> $3)
+`
+
+type DeleteMovedDeviceParams struct {
+	FcmToken string
+	ID       uuid.UUID
+	UserID   uuid.UUID
+}
+
+// A push token belongs to one phone. Whoever had it before, under another device id
+// or as another user, is no longer on that phone.
+func (q *Queries) DeleteMovedDevice(ctx context.Context, arg DeleteMovedDeviceParams) error {
+	_, err := q.db.Exec(ctx, deleteMovedDevice, arg.FcmToken, arg.ID, arg.UserID)
 	return err
 }
 
@@ -223,6 +255,23 @@ func (q *Queries) EndSession(ctx context.Context, arg EndSessionParams) error {
 	return err
 }
 
+const handleTaken = `-- name: HandleTaken :one
+SELECT EXISTS (SELECT 1 FROM authn.users WHERE handle = $1::citext AND id <> $2)
+`
+
+type HandleTakenParams struct {
+	Handle string
+	UserID uuid.UUID
+}
+
+// A deleted account keeps its handle. The user's own does not count as taken.
+func (q *Queries) HandleTaken(ctx context.Context, arg HandleTakenParams) (bool, error) {
+	row := q.db.QueryRow(ctx, handleTaken, arg.Handle, arg.UserID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const identities = `-- name: Identities :many
 SELECT provider, verified_email FROM authn.auth_identities
 WHERE user_id = $1
@@ -252,6 +301,24 @@ func (q *Queries) Identities(ctx context.Context, userID uuid.UUID) ([]Identitie
 		return nil, err
 	}
 	return items, nil
+}
+
+const linkDevice = `-- name: LinkDevice :execrows
+UPDATE authn.sessions SET device_id = $1::uuid
+WHERE id = $2 AND revoked_at IS NULL
+`
+
+type LinkDeviceParams struct {
+	DeviceID uuid.UUID
+	ID       uuid.UUID
+}
+
+func (q *Queries) LinkDevice(ctx context.Context, arg LinkDeviceParams) (int64, error) {
+	result, err := q.db.Exec(ctx, linkDevice, arg.DeviceID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const lockActiveSession = `-- name: LockActiveSession :one
@@ -323,6 +390,17 @@ func (q *Queries) LockNewestLoginCode(ctx context.Context, emailHash []byte) (Lo
 		&i.UsedAt,
 	)
 	return i, err
+}
+
+const lockPushToken = `-- name: LockPushToken :exec
+SELECT pg_advisory_xact_lock(hashtextextended('authn.push:' || $1::text, 0))
+`
+
+// Until the transaction ends, others that register the same push token wait, so
+// two devices never try to save it at once.
+func (q *Queries) LockPushToken(ctx context.Context, fcmToken string) error {
+	_, err := q.db.Exec(ctx, lockPushToken, fcmToken)
+	return err
 }
 
 const lockUser = `-- name: LockUser :one
@@ -445,6 +523,73 @@ func (q *Queries) SaveAppleToken(ctx context.Context, arg SaveAppleTokenParams) 
 	return err
 }
 
+const saveDevice = `-- name: SaveDevice :execrows
+INSERT INTO authn.devices (id, user_id, fcm_token, platform, last_seen_at, created_at)
+VALUES ($1, $2, $3, $4, $5, $5)
+ON CONFLICT (id) DO UPDATE
+SET fcm_token = EXCLUDED.fcm_token, platform = EXCLUDED.platform, last_seen_at = EXCLUDED.last_seen_at
+WHERE devices.user_id = EXCLUDED.user_id
+`
+
+type SaveDeviceParams struct {
+	ID       uuid.UUID
+	UserID   uuid.UUID
+	FcmToken string
+	Platform string
+	Now      time.Time
+}
+
+// Changes nothing if the device belongs to someone else.
+func (q *Queries) SaveDevice(ctx context.Context, arg SaveDeviceParams) (int64, error) {
+	result, err := q.db.Exec(ctx, saveDevice,
+		arg.ID,
+		arg.UserID,
+		arg.FcmToken,
+		arg.Platform,
+		arg.Now,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const saveProfile = `-- name: SaveProfile :exec
+UPDATE authn.users
+SET handle = $1, handle_changed_at = $2, name = $3, bio = $4,
+    photo_media_id = $5, provider_photo_url = $6,
+    age_confirmed_at = $7, onboarded_at = $8
+WHERE id = $9
+`
+
+type SaveProfileParams struct {
+	Handle           *string
+	HandleChangedAt  *time.Time
+	Name             *string
+	Bio              *string
+	PhotoMediaID     *uuid.UUID
+	ProviderPhotoUrl *string
+	AgeConfirmedAt   *time.Time
+	OnboardedAt      *time.Time
+	ID               uuid.UUID
+}
+
+// Writes every field, so read the user with LockUser first.
+func (q *Queries) SaveProfile(ctx context.Context, arg SaveProfileParams) error {
+	_, err := q.db.Exec(ctx, saveProfile,
+		arg.Handle,
+		arg.HandleChangedAt,
+		arg.Name,
+		arg.Bio,
+		arg.PhotoMediaID,
+		arg.ProviderPhotoUrl,
+		arg.AgeConfirmedAt,
+		arg.OnboardedAt,
+		arg.ID,
+	)
+	return err
+}
+
 const useLoginCode = `-- name: UseLoginCode :exec
 UPDATE authn.login_codes SET used_at = $1::timestamptz WHERE id = $2
 `
@@ -457,6 +602,30 @@ type UseLoginCodeParams struct {
 func (q *Queries) UseLoginCode(ctx context.Context, arg UseLoginCodeParams) error {
 	_, err := q.db.Exec(ctx, useLoginCode, arg.Now, arg.ID)
 	return err
+}
+
+const user = `-- name: User :one
+SELECT id, handle, name, bio, photo_media_id, provider_photo_url, status, age_confirmed_at, handle_changed_at, onboarded_at, deleted_at, created_at FROM authn.users WHERE id = $1
+`
+
+func (q *Queries) User(ctx context.Context, id uuid.UUID) (AuthnUser, error) {
+	row := q.db.QueryRow(ctx, user, id)
+	var i AuthnUser
+	err := row.Scan(
+		&i.ID,
+		&i.Handle,
+		&i.Name,
+		&i.Bio,
+		&i.PhotoMediaID,
+		&i.ProviderPhotoUrl,
+		&i.Status,
+		&i.AgeConfirmedAt,
+		&i.HandleChangedAt,
+		&i.OnboardedAt,
+		&i.DeletedAt,
+		&i.CreatedAt,
+	)
+	return i, err
 }
 
 const userByIdentity = `-- name: UserByIdentity :one
