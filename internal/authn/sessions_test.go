@@ -76,13 +76,13 @@ func (f *fixture) refresh(t *testing.T, token string) Tokens {
 
 func (f *fixture) requireSignedIn(t *testing.T, tokens Tokens) {
 	t.Helper()
-	_, err := f.Authenticate(t.Context(), tokens.Access)
+	_, err := f.Authenticate(t.Context(), "getMe", tokens.Access)
 	require.NoError(t, err)
 }
 
 func (f *fixture) requireEnded(t *testing.T, tokens Tokens) {
 	t.Helper()
-	_, err := f.Authenticate(t.Context(), tokens.Access)
+	_, err := f.Authenticate(t.Context(), "getMe", tokens.Access)
 	require.ErrorIs(t, err, errUnauthenticated)
 	_, err = f.Refresh(t.Context(), tokens.Refresh)
 	require.ErrorIs(t, err, errUnauthenticated)
@@ -94,14 +94,14 @@ func TestAuthenticate(t *testing.T) {
 	user := f.user(t)
 	tokens := f.start(t, user)
 
-	ctx, err := f.Authenticate(t.Context(), tokens.Access)
+	ctx, err := f.Authenticate(t.Context(), "getMe", tokens.Access)
 	require.NoError(t, err)
 	got, ok := caller.User(ctx)
 	require.True(t, ok)
 	require.Equal(t, user, got)
 
 	f.wait(16 * time.Minute)
-	_, err = f.Authenticate(t.Context(), tokens.Access)
+	_, err = f.Authenticate(t.Context(), "getMe", tokens.Access)
 	require.ErrorIs(t, err, errTokenExpired)
 	f.requireSignedIn(t, f.refresh(t, tokens.Refresh))
 }
@@ -267,7 +267,7 @@ func TestLogout(t *testing.T) {
 		f.exec(t, "UPDATE authn.sessions SET device_id = $1 WHERE id = $2", device, session)
 	}
 
-	ctx, err := f.Authenticate(t.Context(), phone.Access)
+	ctx, err := f.Authenticate(t.Context(), "getMe", phone.Access)
 	require.NoError(t, err)
 	require.NoError(t, f.Logout(ctx))
 	require.NoError(t, f.Logout(ctx), "a repeat changes nothing")
@@ -287,7 +287,7 @@ func TestCleanSessions(t *testing.T) {
 	user := f.user(t)
 	f.start(t, user) // expires after 30 days
 	out := f.start(t, user)
-	ctx, err := f.Authenticate(t.Context(), out.Access)
+	ctx, err := f.Authenticate(t.Context(), "getMe", out.Access)
 	require.NoError(t, err)
 	require.NoError(t, f.Logout(ctx))
 

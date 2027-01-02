@@ -11,9 +11,6 @@ import (
 	"github.com/sangh-social/monolith-backend/internal/authn/internal/store"
 )
 
-// handleChangeGap is the time between two changes of a handle (AUTH-04).
-const handleChangeGap = 30 * 24 * time.Hour
-
 // Me is a user's own profile, with what only they may see.
 type Me struct {
 	ID                 uuid.UUID
@@ -30,6 +27,20 @@ type Me struct {
 	CreatedAt          time.Time
 }
 
+// GetMe returns the profile of the signed-in user (PROF-01).
+func (s *Service) GetMe(ctx context.Context) (Me, error) {
+	userID, _, err := current(ctx)
+	if err != nil {
+		return Me{}, err
+	}
+	q := store.New(s.db)
+	user, err := q.User(ctx, userID)
+	if err != nil {
+		return Me{}, fmt.Errorf("read user: %w", err)
+	}
+	return s.me(ctx, q, user)
+}
+
 func (s *Service) me(ctx context.Context, q *store.Queries, u store.AuthnUser) (Me, error) {
 	identities, err := q.Identities(ctx, u.ID)
 	if err != nil {
@@ -41,10 +52,8 @@ func (s *Service) me(ctx context.Context, q *store.Queries, u store.AuthnUser) (
 		AgeConfirmed: u.AgeConfirmedAt != nil, Onboarded: u.OnboardedAt != nil,
 		SignInMethods: []string{},
 	}
-	if u.HandleChangedAt != nil {
-		if next := u.HandleChangedAt.Add(handleChangeGap); next.After(s.now()) {
-			me.HandleChangeableAt = &next
-		}
+	if next := handleChangeableAt(u); next.After(s.now()) {
+		me.HandleChangeableAt = &next
 	}
 	// The address the user typed is the one they know best; Apple's may be a relay.
 	emails := map[string]*string{}

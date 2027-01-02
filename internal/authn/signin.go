@@ -18,6 +18,7 @@ const (
 	providerApple  = "apple"
 	providerEmail  = "email"
 
+	statusActive    = "active"
 	statusSuspended = "suspended"
 	statusDeleted   = "deleted"
 )

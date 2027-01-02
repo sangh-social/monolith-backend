@@ -46,34 +46,6 @@ func (s *server) GetAppConfig(context.Context, api.GetAppConfigRequestObject) (a
 // one deletes it here.
 type notBuilt struct{}
 
-func (notBuilt) CheckHandleAvailable(context.Context, api.CheckHandleAvailableRequestObject) (api.CheckHandleAvailableResponseObject, error) {
-	return nil, apperr.NotFound()
-}
-
-func (notBuilt) GetMe(context.Context, api.GetMeRequestObject) (api.GetMeResponseObject, error) {
-	return nil, apperr.NotFound()
-}
-
-func (notBuilt) UpdateMe(context.Context, api.UpdateMeRequestObject) (api.UpdateMeResponseObject, error) {
-	return nil, apperr.NotFound()
-}
-
 func (notBuilt) DeleteMe(context.Context, api.DeleteMeRequestObject) (api.DeleteMeResponseObject, error) {
-	return nil, apperr.NotFound()
-}
-
-func (notBuilt) DeleteDevice(context.Context, api.DeleteDeviceRequestObject) (api.DeleteDeviceResponseObject, error) {
-	return nil, apperr.NotFound()
-}
-
-func (notBuilt) RegisterDevice(context.Context, api.RegisterDeviceRequestObject) (api.RegisterDeviceResponseObject, error) {
-	return nil, apperr.NotFound()
-}
-
-func (notBuilt) DeleteMyPhoto(context.Context, api.DeleteMyPhotoRequestObject) (api.DeleteMyPhotoResponseObject, error) {
-	return nil, apperr.NotFound()
-}
-
-func (notBuilt) ConfirmAge(context.Context, api.ConfirmAgeRequestObject) (api.ConfirmAgeResponseObject, error) {
 	return nil, apperr.NotFound()
 }

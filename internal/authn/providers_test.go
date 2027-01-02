@@ -267,6 +267,8 @@ func TestCleanName(t *testing.T) {
 		"A\x00sha":                       new("Asha"),
 		"":                               nil,
 		" \t":                            nil,
+		"\u200b":                         nil,
+		"\u202eAsha\nRao":                new("Asha Rao"),
 		strings.Repeat("आ", 61):          new(strings.Repeat("आ", 60)),
 		strings.Repeat("a", 59) + " Rao": new(strings.Repeat("a", 59)),
 	} {

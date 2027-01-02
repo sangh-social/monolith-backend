@@ -15,7 +15,6 @@ import (
 	"unicode"
 
 	"github.com/coreos/go-oidc/v3/oidc"
-	"golang.org/x/text/unicode/norm"
 
 	"github.com/sangh-social/monolith-backend/internal/platform/clock"
 )
@@ -31,8 +30,6 @@ const (
 
 	maxProviderAnswer = 64 << 10 // real ones are a few KB
 	maxLoggedCause    = 300
-
-	maxName = 60
 )
 
 // limitedWeb cuts off answers that are too long, so a broken provider cannot fill
@@ -190,15 +187,9 @@ func (s *Service) SignInWithGoogle(ctx context.Context, token, nonce string) (Si
 // cleanName makes a name that fits the column, or nil. It only fills in the
 // onboarding screen, where the user can correct it, so a long name is cut.
 func cleanName(name string) *string {
-	name = strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
-			return -1
-		}
-		return r
-	}, name)
-	runes := []rune(norm.NFC.String(strings.TrimSpace(name)))
+	runes := []rune(cleanLine(name))
 	name = strings.TrimSpace(string(runes[:min(len(runes), maxName)]))
-	if name == "" {
+	if !visible(name) {
 		return nil
 	}
 	return &name

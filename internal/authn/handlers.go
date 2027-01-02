@@ -70,6 +70,69 @@ func (h *Handlers) Logout(ctx context.Context, _ api.LogoutRequestObject) (api.L
 	return api.Logout204Response{}, nil
 }
 
+// ConfirmAge records that the user is 18 or older.
+func (h *Handlers) ConfirmAge(ctx context.Context, r api.ConfirmAgeRequestObject) (api.ConfirmAgeResponseObject, error) {
+	me, err := h.service.ConfirmAge(ctx, r.Body.AgeConfirmed)
+	if err != nil {
+		return nil, err
+	}
+	return api.ConfirmAge200JSONResponse{User: toAPI(me)}, nil
+}
+
+// CheckHandleAvailable tells the app whether a handle can be chosen.
+func (h *Handlers) CheckHandleAvailable(ctx context.Context, r api.CheckHandleAvailableRequestObject) (api.CheckHandleAvailableResponseObject, error) {
+	valid, available, err := h.service.CheckHandle(ctx, r.Handle)
+	if err != nil {
+		return nil, err
+	}
+	return api.CheckHandleAvailable200JSONResponse{Valid: valid, Available: available}, nil
+}
+
+// GetMe returns the user's own profile.
+func (h *Handlers) GetMe(ctx context.Context, _ api.GetMeRequestObject) (api.GetMeResponseObject, error) {
+	me, err := h.service.GetMe(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return api.GetMe200JSONResponse{User: toAPI(me)}, nil
+}
+
+// UpdateMe changes the fields of the profile that were sent.
+func (h *Handlers) UpdateMe(ctx context.Context, r api.UpdateMeRequestObject) (api.UpdateMeResponseObject, error) {
+	me, err := h.service.UpdateMe(ctx, ProfileChange{
+		Name: r.Body.Name, Bio: r.Body.Bio, Handle: r.Body.Handle, PhotoMediaID: r.Body.PhotoMediaId,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return api.UpdateMe200JSONResponse{User: toAPI(me)}, nil
+}
+
+// DeleteMyPhoto removes the profile photo.
+func (h *Handlers) DeleteMyPhoto(ctx context.Context, _ api.DeleteMyPhotoRequestObject) (api.DeleteMyPhotoResponseObject, error) {
+	if err := h.service.DeletePhoto(ctx); err != nil {
+		return nil, err
+	}
+	return api.DeleteMyPhoto204Response{}, nil
+}
+
+// RegisterDevice saves the phone's push token.
+func (h *Handlers) RegisterDevice(ctx context.Context, r api.RegisterDeviceRequestObject) (api.RegisterDeviceResponseObject, error) {
+	err := h.service.RegisterDevice(ctx, Device{ID: r.Id, PushToken: r.Body.FcmToken, Platform: string(r.Body.Platform)})
+	if err != nil {
+		return nil, err
+	}
+	return api.RegisterDevice204Response{}, nil
+}
+
+// DeleteDevice forgets one of the user's phones.
+func (h *Handlers) DeleteDevice(ctx context.Context, r api.DeleteDeviceRequestObject) (api.DeleteDeviceResponseObject, error) {
+	if err := h.service.DeleteDevice(ctx, r.Id); err != nil {
+		return nil, err
+	}
+	return api.DeleteDevice204Response{}, nil
+}
+
 func signedIn(r SignIn) api.SignedInJSONResponse {
 	return api.SignedInJSONResponse{
 		AccessToken: r.Tokens.Access, AccessTokenExpiresAt: api.Time{Time: r.Tokens.AccessExpiresAt},

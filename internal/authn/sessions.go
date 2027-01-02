@@ -50,20 +50,24 @@ func (s *Service) StartSession(ctx context.Context, tx *db.Tx, userID uuid.UUID)
 	return s.tokens(userID, id, secret)
 }
 
-// Authenticate checks an access token and its session. The context it returns
-// carries the user. The session is read every time, so signing out, suspension
-// and deletion apply at once.
-func (s *Service) Authenticate(ctx context.Context, accessToken string) (context.Context, error) {
+// Authenticate checks an access token and its session, and that the user may call
+// operation, an operationId in the API spec, before onboarding is finished. The
+// context it returns carries the user. The session is read every time, so signing
+// out, suspension and deletion apply at once.
+func (s *Service) Authenticate(ctx context.Context, operation, accessToken string) (context.Context, error) {
 	userID, sessionID, err := s.signer.check(accessToken)
 	if err != nil {
 		return nil, err
 	}
-	_, err = store.New(s.db).ActiveSession(ctx, store.ActiveSessionParams{ID: sessionID, UserID: userID, Now: s.now()})
+	onboarded, err := store.New(s.db).ActiveSession(ctx, store.ActiveSessionParams{ID: sessionID, UserID: userID, Now: s.now()})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errUnauthenticated
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read session: %w", err)
+	}
+	if !onboarded && !beforeOnboarding[operation] {
+		return nil, errOnboardingRequired
 	}
 	return context.WithValue(caller.WithUser(ctx, userID), sessionKey{}, sessionID), nil
 }
@@ -122,20 +126,43 @@ func (s *Service) Refresh(ctx context.Context, token string) (Tokens, error) {
 	return s.tokens(userID, id, next)
 }
 
-// Logout ends the session of the current request.
+// Logout ends the session of the current request and deletes its device.
 func (s *Service) Logout(ctx context.Context) error {
-	id, ok := ctx.Value(sessionKey{}).(uuid.UUID)
-	if !ok {
-		return errUnauthenticated
+	_, id, err := current(ctx)
+	if err != nil {
+		return err
 	}
-	if err := store.New(s.db).EndSession(ctx, store.EndSessionParams{ID: id, Now: s.now()}); err != nil {
-		return fmt.Errorf("end session: %w", err)
+	return s.db.InTx(ctx, func(tx *db.Tx) error {
+		q, now := store.New(tx), s.now()
+		// Waits for a device that is being registered, or EndSession would miss it.
+		_, err := q.LockActiveSession(ctx, store.LockActiveSessionParams{ID: id, Now: now})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil // already ended
+		}
+		if err != nil {
+			return fmt.Errorf("lock session: %w", err)
+		}
+		if err := q.EndSession(ctx, store.EndSessionParams{ID: id, Now: now}); err != nil {
+			return fmt.Errorf("end session: %w", err)
+		}
+		return nil
+	})
+}
+
+// current returns the user and the session of the request, which Authenticate put
+// in ctx.
+func current(ctx context.Context) (userID, sessionID uuid.UUID, err error) {
+	userID, signedIn := caller.User(ctx)
+	sessionID, ok := ctx.Value(sessionKey{}).(uuid.UUID)
+	if !signedIn || !ok {
+		return uuid.Nil, uuid.Nil, errUnauthenticated
 	}
-	return nil
+	return userID, sessionID, nil
 }
 
 // CleanSessions is a step of the daily sweep. It deletes sessions that ended or
-// expired over 7 days ago and returns how many.
+// expired over 7 days ago, with the devices of expired ones, and returns how many
+// sessions.
 func (s *Service) CleanSessions(ctx context.Context) (int, error) {
 	before := s.now().Add(-keepEnded)
 	for total := 0; ; {

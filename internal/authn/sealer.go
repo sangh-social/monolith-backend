@@ -46,7 +46,7 @@ func (s sealer) seal(token, appleUser string) ([]byte, error) {
 	return append(bytes.Clone(s.keys[0].id), text...), nil
 }
 
-// open decrypts what seal returned for the same Apple user. B11 uses it to revoke
+// open decrypts what seal returned for the same Apple user. B11b uses it to revoke
 // the token.
 func (s sealer) open(sealed []byte, appleUser string) (string, error) {
 	for _, k := range s.keys {

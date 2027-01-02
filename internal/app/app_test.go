@@ -175,15 +175,9 @@ func TestNotBuiltYet(t *testing.T) {
 	t.Parallel()
 	s := newServer(t, testdb.New(t), internalSecret)
 	_, tokens := signIn(t, s, "asha@example.com")
-	for _, req := range [][3]string{
-		{http.MethodGet, "/me", ""},
-		{http.MethodPatch, "/me", `{"name":"Asha"}`},
-		{http.MethodPut, "/me/devices/0192f3a1-7c4e-7b21-9d53-2f6a8c1e4b70", `{"fcm_token":"t","platform":"ios"}`},
-	} {
-		res := s.do(t, req[0], req[1], req[2], withToken(tokens.Access))
-		require.Equal(t, http.StatusNotFound, res.status)
-		require.Equal(t, "not_found", res.error(t)["code"])
-	}
+	res := s.do(t, http.MethodPost, "/me/deletion", `{"confirm":"DELETE"}`, withToken(tokens.Access))
+	require.Equal(t, http.StatusNotFound, res.status)
+	require.Equal(t, "not_found", res.error(t)["code"])
 }
 
 func TestDeepHealth(t *testing.T) {

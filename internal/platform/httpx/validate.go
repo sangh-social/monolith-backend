@@ -78,12 +78,13 @@ func Validate(spec *openapi3.T, check CheckSession) (fiber.Handler, error) {
 		if err != nil {
 			return apperr.NotFound()
 		}
-		c.Locals(matched{}, operation{
+		op := operation{
 			id:   operationID(route.Operation.OperationID),
 			path: pathParam.ReplaceAllString(route.Path, ":$1"),
-		})
+		}
+		c.Locals(matched{}, op)
 		if secured(&local, route.Operation) {
-			ctx, err := check(c.Context(), bearerToken(c))
+			ctx, err := check(c.Context(), op.id, bearerToken(c))
 			if err != nil {
 				return err
 			}
