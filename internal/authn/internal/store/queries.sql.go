@@ -212,13 +212,20 @@ func (q *Queries) DeleteOldLoginCodes(ctx context.Context, arg DeleteOldLoginCod
 	return result.RowsAffected(), nil
 }
 
-const deleteOldSessions = `-- name: DeleteOldSessions :execrows
-DELETE FROM authn.sessions
-WHERE id IN (
-  SELECT o.id FROM authn.sessions o
-  WHERE o.expires_at < $1 OR o.revoked_at < $1
-  LIMIT $2
+const deleteOldSessions = `-- name: DeleteOldSessions :one
+WITH old AS (
+  DELETE FROM authn.sessions
+  WHERE id IN (
+    SELECT o.id FROM authn.sessions o
+    WHERE o.expires_at < $1 OR o.revoked_at < $1
+    LIMIT $2
+  )
+  RETURNING user_id, device_id, revoked_at
+), devices AS (
+  DELETE FROM authn.devices d USING old
+  WHERE d.id = old.device_id AND d.user_id = old.user_id AND old.revoked_at IS NULL
 )
+SELECT count(*) FROM old
 `
 
 type DeleteOldSessionsParams struct {
@@ -226,12 +233,14 @@ type DeleteOldSessionsParams struct {
 	PageSize    int32
 }
 
+// Also deletes the devices of sessions that expired, and returns the number of
+// sessions. Ending a session has already deleted its device, and the phone may have
+// registered again since.
 func (q *Queries) DeleteOldSessions(ctx context.Context, arg DeleteOldSessionsParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteOldSessions, arg.EndedBefore, arg.PageSize)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+	row := q.db.QueryRow(ctx, deleteOldSessions, arg.EndedBefore, arg.PageSize)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
 }
 
 const endSession = `-- name: EndSession :exec
@@ -587,6 +596,24 @@ func (q *Queries) SaveProfile(ctx context.Context, arg SaveProfileParams) error 
 		arg.OnboardedAt,
 		arg.ID,
 	)
+	return err
+}
+
+const unlinkDevice = `-- name: UnlinkDevice :exec
+UPDATE authn.sessions SET device_id = NULL
+WHERE user_id = $1 AND device_id = $2::uuid AND id <> $3 AND revoked_at IS NULL
+`
+
+type UnlinkDeviceParams struct {
+	UserID   uuid.UUID
+	DeviceID uuid.UUID
+	ID       uuid.UUID
+}
+
+// The device follows the session that registered it last. So an older session of the
+// same phone, which never signed out, cannot delete it, nor keep it alive.
+func (q *Queries) UnlinkDevice(ctx context.Context, arg UnlinkDeviceParams) error {
+	_, err := q.db.Exec(ctx, unlinkDevice, arg.UserID, arg.DeviceID, arg.ID)
 	return err
 }
 

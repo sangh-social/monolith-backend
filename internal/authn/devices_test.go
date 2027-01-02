@@ -196,3 +196,110 @@ func TestLogoutWhileRegistering(t *testing.T) {
 		require.Zero(t, f.count(t, "devices"))
 	}
 }
+
+// signedInTwice returns two sessions of one phone, which never signed out of older.
+func (f *fixture) signedInTwice(t *testing.T) (older, newer Tokens, d Device) {
+	t.Helper()
+	user := f.user(t)
+	older, newer, d = f.start(t, user), f.start(t, user), phone("token")
+	f.register(t, f.as(t, older), d)
+	f.register(t, f.as(t, newer), d)
+	return older, newer, d
+}
+
+func TestEndingAnOlderSessionKeepsTheDevice(t *testing.T) {
+	t.Parallel()
+	for name, end := range map[string]func(*testing.T, *fixture, Tokens){
+		"late logout": func(t *testing.T, f *fixture, older Tokens) {
+			require.NoError(t, f.Logout(f.as(t, older)))
+		},
+		"reuse of an old refresh token": func(t *testing.T, f *fixture, older Tokens) {
+			f.refresh(t, older.Refresh)
+			f.wait(61 * time.Second)
+			_, err := f.Refresh(t.Context(), older.Refresh)
+			require.ErrorIs(t, err, errUnauthenticated)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			older, newer, _ := f.signedInTwice(t)
+			end(t, f, older)
+			f.requireEnded(t, older)
+			require.Equal(t, 1, f.count(t, "devices"))
+			require.NoError(t, f.Logout(f.as(t, newer)))
+			require.Zero(t, f.count(t, "devices"))
+		})
+	}
+}
+
+func TestLogoutDeletesTheDeviceDespiteAnOlderSession(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	older, newer, _ := f.signedInTwice(t)
+	require.NoError(t, f.Logout(f.as(t, newer)))
+	require.Zero(t, f.count(t, "devices"), "nobody is signed in on the phone")
+	f.requireSignedIn(t, older)
+}
+
+func TestBothSessionsOfAPhoneEndAtOnce(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	for range 10 {
+		older, newer, _ := f.signedInTwice(t)
+		sessions := []context.Context{f.as(t, older), f.as(t, newer)}
+		require.NoError(t, errors.Join(together(2, func(i int) error { return f.Logout(sessions[i]) })...))
+		require.Zero(t, f.count(t, "devices"))
+	}
+}
+
+func TestBothSessionsOfAPhoneRegisterAtOnce(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	user, id := f.user(t), uuid.New()
+	for range 10 {
+		sessions := []context.Context{f.as(t, f.start(t, user)), f.as(t, f.start(t, user))}
+		require.NoError(t, errors.Join(together(2, func(i int) error {
+			return f.RegisterDevice(sessions[i], Device{ID: id, PushToken: uuid.NewString(), Platform: "ios"})
+		})...))
+		var linked int
+		require.NoError(t, f.db.QueryRow(t.Context(),
+			"SELECT count(*) FROM authn.sessions WHERE device_id = $1", id).Scan(&linked))
+		require.Equal(t, 1, linked)
+	}
+}
+
+func TestCleanSessionsDeletesDevices(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	older, newer, d := f.signedInTwice(t)
+	f.register(t, f.signedIn(t), phone("expires"))
+	out := f.signedIn(t)
+	f.register(t, out, phone("out"))
+	require.NoError(t, f.Logout(out))
+
+	f.wait(20 * 24 * time.Hour)
+	newer = f.refresh(t, newer.Refresh)
+	f.wait(17*24*time.Hour + time.Second) // 37 days after the others were last used
+	_, err := f.Refresh(t.Context(), older.Refresh)
+	require.ErrorIs(t, err, errUnauthenticated)
+	_, err = f.CleanSessions(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, map[string]uuid.UUID{d.PushToken: userOf(t, f.as(t, f.refresh(t, newer.Refresh)))}, f.owners(t))
+}
+
+// A signed-out session still names the device, which the phone may use again.
+func TestCleanSessionsKeepsADeviceRegisteredAgain(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	user, d := f.user(t), phone("token")
+	out := f.as(t, f.start(t, user))
+	f.register(t, out, d)
+	require.NoError(t, f.Logout(out))
+	f.register(t, f.as(t, f.start(t, user)), d)
+	f.wait(7*24*time.Hour + time.Second)
+	n, err := f.CleanSessions(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	require.Equal(t, 1, f.count(t, "devices"))
+}

@@ -3,12 +3,9 @@ package authn
 import (
 	"context"
 	"fmt"
-	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
-	"golang.org/x/text/unicode/norm"
 
 	"github.com/sangh-social/monolith-backend/internal/authn/internal/store"
 	"github.com/sangh-social/monolith-backend/internal/platform/db"
@@ -69,16 +66,19 @@ func (s *Service) UpdateMe(ctx context.Context, c ProfileChange) (Me, error) {
 func (c ProfileChange) clean() (ProfileChange, error) {
 	var bad []badField
 	if c.Name != nil {
-		name := cleanText(*c.Name, "")
+		name := cleanLine(*c.Name)
 		c.Name = &name
-		if name == "" {
+		if !visible(name) {
 			bad = append(bad, badField{"name", "must not be empty"})
 		} else if utf8.RuneCountInString(name) > maxName {
 			bad = append(bad, badField{"name", fmt.Sprintf("must be at most %d characters", maxName)})
 		}
 	}
 	if c.Bio != nil {
-		bio := cleanText(*c.Bio, "\n")
+		bio := cleanParagraph(*c.Bio)
+		if !visible(bio) {
+			bio = ""
+		}
 		c.Bio = &bio
 		if utf8.RuneCountInString(bio) > maxBio {
 			bad = append(bad, badField{"bio", fmt.Sprintf("must be at most %d characters", maxBio)})
@@ -163,16 +163,4 @@ func (s *Service) changeMe(ctx context.Context, change func(*store.AuthnUser) er
 		return err
 	})
 	return me, err
-}
-
-// cleanText returns text as it is stored: trimmed, in NFC, and without control
-// characters except those in keep. Postgres refuses some of them.
-func cleanText(s, keep string) string {
-	s = strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) && !strings.ContainsRune(keep, r) {
-			return -1
-		}
-		return r
-	}, s)
-	return norm.NFC.String(strings.TrimSpace(s))
 }

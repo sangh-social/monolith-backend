@@ -42,12 +42,24 @@ func (s *Service) RegisterDevice(ctx context.Context, d Device) error {
 		if err := q.LockPushToken(ctx, d.PushToken); err != nil {
 			return fmt.Errorf("lock push token: %w", err)
 		}
+		// Makes this user's phones take turns, so two sessions never share a device.
+		user, err := q.LockUser(ctx, userID)
+		if err != nil {
+			return fmt.Errorf("lock user: %w", err)
+		}
+		if user.Status != statusActive { // since the session was checked
+			return errUnauthenticated
+		}
 		linked, err := q.LinkDevice(ctx, store.LinkDeviceParams{ID: sessionID, DeviceID: d.ID})
 		if err != nil {
 			return fmt.Errorf("link device: %w", err)
 		}
 		if linked == 0 { // signed out since the session was checked
 			return errUnauthenticated
+		}
+		err = q.UnlinkDevice(ctx, store.UnlinkDeviceParams{UserID: userID, DeviceID: d.ID, ID: sessionID})
+		if err != nil {
+			return fmt.Errorf("unlink device: %w", err)
 		}
 		err = q.DeleteMovedDevice(ctx, store.DeleteMovedDeviceParams{FcmToken: d.PushToken, ID: d.ID, UserID: userID})
 		if err != nil {

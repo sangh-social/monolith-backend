@@ -187,9 +187,9 @@ func (s *Service) SignInWithGoogle(ctx context.Context, token, nonce string) (Si
 // cleanName makes a name that fits the column, or nil. It only fills in the
 // onboarding screen, where the user can correct it, so a long name is cut.
 func cleanName(name string) *string {
-	runes := []rune(cleanText(name, ""))
+	runes := []rune(cleanLine(name))
 	name = strings.TrimSpace(string(runes[:min(len(runes), maxName)]))
-	if name == "" {
+	if !visible(name) {
 		return nil
 	}
 	return &name

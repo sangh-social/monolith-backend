@@ -111,7 +111,7 @@ Three layers, each catching what the one before cannot:
 | Body | JSON only, at most 1 MB | Photos never pass through the API | — |
 | Malformed path ids | `400 invalid_input` | Says plainly the request is broken | `404` |
 
-**Normalise, then check (layer 2):** trim surrounding spaces (only-spaces counts as empty); lowercase emails and handles; uppercase invite codes and drop the hyphen; Unicode NFC for names and handles; lengths counted in characters, not bytes.
+**Normalise, then check (layer 2):** trim surrounding spaces (only-spaces counts as empty); lowercase emails and handles; uppercase invite codes and drop the hyphen; Unicode NFC for names and handles; lengths counted in characters, not bytes. Names and bios lose control characters, characters that set the writing direction and zero-width ones, but keep the joiners U+200C and U+200D, which Indian scripts and emoji need. In a name, any run of spaces, tabs and line breaks becomes one space. A name that shows nothing is refused.
 
 **Contract checks in tests:** every response in tests is validated against the spec, so the backend can't drift from the app's generated client. Not done in production.
 
@@ -302,7 +302,7 @@ Schema: `sessions` keeps `previous_hash` with `rotated_at`, and gains a nullable
 | Answers | The availability check gives `valid: false` for a bad format, and `available: false` for a reserved or taken handle; the user's own counts as available. `PATCH /me` gives 400 `invalid_input` and 409 `handle_taken` |
 | Changing | Choosing a handle during onboarding is not a change. After it, the first change is free at once, and each change starts a 30-day wait (422 `handle_change_too_soon`). The same handle again is not a change |
 | Old handles | Free for others at once. A deleted account keeps its handle |
-| Devices | Registering links the device to the session. Only the phone knows its push token, so the phone goes to the last user and device id that sent it. Another user's device id with a different token is refused (403 `forbidden`), and the app then makes a new id |
+| Devices | Registering links the device to the session, and to no other, so it goes when the session that registered it last ends. The sweep deletes devices of expired sessions. Only the phone knows its push token, so the phone goes to the last user and device id that sent it. Another user's device id with a different token is refused (403 `forbidden`), and the app then makes a new id |
 
 ## 10. Authorization
 

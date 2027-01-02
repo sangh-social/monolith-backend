@@ -161,7 +161,8 @@ func current(ctx context.Context) (userID, sessionID uuid.UUID, err error) {
 }
 
 // CleanSessions is a step of the daily sweep. It deletes sessions that ended or
-// expired over 7 days ago and returns how many.
+// expired over 7 days ago, with the devices of expired ones, and returns how many
+// sessions.
 func (s *Service) CleanSessions(ctx context.Context) (int, error) {
 	before := s.now().Add(-keepEnded)
 	for total := 0; ; {

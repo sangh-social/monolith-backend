@@ -38,13 +38,23 @@ WITH ended AS (
 DELETE FROM authn.devices d USING ended e
 WHERE d.id = e.device_id AND d.user_id = e.user_id;
 
--- name: DeleteOldSessions :execrows
-DELETE FROM authn.sessions
-WHERE id IN (
-  SELECT o.id FROM authn.sessions o
-  WHERE o.expires_at < @ended_before OR o.revoked_at < @ended_before
-  LIMIT @page_size
-);
+-- name: DeleteOldSessions :one
+-- Also deletes the devices of sessions that expired, and returns the number of
+-- sessions. Ending a session has already deleted its device, and the phone may have
+-- registered again since.
+WITH old AS (
+  DELETE FROM authn.sessions
+  WHERE id IN (
+    SELECT o.id FROM authn.sessions o
+    WHERE o.expires_at < @ended_before OR o.revoked_at < @ended_before
+    LIMIT @page_size
+  )
+  RETURNING user_id, device_id, revoked_at
+), devices AS (
+  DELETE FROM authn.devices d USING old
+  WHERE d.id = old.device_id AND d.user_id = old.user_id AND old.revoked_at IS NULL
+)
+SELECT count(*) FROM old;
 
 -- name: LockEmail :exec
 -- Until the transaction ends, others that lock the same email wait. It stops two
@@ -140,6 +150,12 @@ SELECT pg_advisory_xact_lock(hashtextextended('authn.push:' || @fcm_token::text,
 -- name: LinkDevice :execrows
 UPDATE authn.sessions SET device_id = @device_id::uuid
 WHERE id = @id AND revoked_at IS NULL;
+
+-- name: UnlinkDevice :exec
+-- The device follows the session that registered it last. So an older session of the
+-- same phone, which never signed out, cannot delete it, nor keep it alive.
+UPDATE authn.sessions SET device_id = NULL
+WHERE user_id = @user_id AND device_id = @device_id::uuid AND id <> @id AND revoked_at IS NULL;
 
 -- name: DeleteMovedDevice :exec
 -- A push token belongs to one phone. Whoever had it before, under another device id

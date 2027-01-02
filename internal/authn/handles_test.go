@@ -37,7 +37,7 @@ func TestReservedHandles(t *testing.T) {
 	for name := range reservedHandles {
 		require.Regexp(t, `^[a-z0-9]+$`, name, "isReserved would never find it")
 	}
-	for _, handle := range []string{"admin", "support", "help", "sangh", "official", "security", "moderator", "api", "m.e", "s.upport", "sangh_support"} {
+	for _, handle := range []string{"admin", "support", "help", "sangh", "official", "security", "moderator", "api", "m.e", "no_reply", "everyone", "s.upport", "sangh_support"} {
 		require.True(t, isReserved(handle), handle)
 	}
 	for _, handle := range []string{"sanghamitra", "helpful", "adminder", "priya"} {

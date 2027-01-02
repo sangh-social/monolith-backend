@@ -117,10 +117,10 @@ What B3 left in place, and what each task must add to it:
 - **Every endpoint:** it answers 403 `onboarding_required` until onboarding is done. To open one earlier, add its `operationId` to `beforeOnboarding` in `internal/authn/profile.go` and to the list in `TestOnboardingGate`.
 - **B11b:** `deleteMe` is already open before onboarding. Change the account under `LockUser`, as `changeMe` does; `changeMe` refuses an account that is no longer active. Deleting must also delete the user's devices, or they keep getting pushes. `onboarded_at`, the handle and its 30-day wait can stay as they are, so a restored account needs no onboarding.
 - **A3:** branch on `onboarded` in `user`, not on which step was last: the steps work in any order. Check the handle after a short pause in typing, because the check allows 60 a minute. `PATCH /me` can still answer 409 `handle_taken` for a handle the check called available.
-- **A3, A5:** `bio` may hold line breaks; other control characters are dropped. `handle_changeable_at` is null until the first change after onboarding.
+- **A3, A5:** `bio` may hold line breaks; names and bios lose other control, direction and zero-width characters, and a name that shows nothing is a 400. `handle_changeable_at` is null until the first change after onboarding.
 - **Phase 3, media:** `PATCH /me` refuses every `photo_media_id` with 400 `invalid_input`. Accept a ready photo of the user in `ProfileChange.clean` and `UpdateMe`, and show it in `me`, before the provider's photo. `DELETE /me/photo` already clears both.
 - **Phase 4, app:** register the device after onboarding and whenever the push token changes. On 403 `forbidden` the device id belongs to another account: make a new id and register again.
-- **Phase 4, pushes:** delete a device when Firebase says its token is no longer registered. A phone that got a new id or token without signing out leaves its old row behind.
+- **Phase 4, pushes:** delete a device when Firebase says its token is no longer registered. A phone that got a new id or token without signing out leaves its old row behind. A session that expired keeps its device until the sweep deletes both 7 days later: decide whether to send pushes to it until then.
 
 B12 is split in two: B12a builds the AWS infrastructure, then B12b deploys to it. Notes for B12 above are for whichever of the two they touch. Profile photo upload waits for the media module in Phase 3.
 

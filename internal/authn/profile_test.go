@@ -158,8 +158,9 @@ func TestUpdateMeListsEveryBadField(t *testing.T) {
 	require.True(t, ok)
 	require.Len(t, fields, 4)
 
-	_, err = f.UpdateMe(ctx, ProfileChange{Name: new(" \t ")})
+	_, err = f.UpdateMe(ctx, ProfileChange{Name: new("\u200b")})
 	require.ErrorIs(t, err, invalidFields())
+	require.Nil(t, f.update(t, ctx, ProfileChange{Bio: new("\u3164")}).Bio, "a bio that shows nothing is empty")
 }
 
 func TestDeletedPhotoStaysDeleted(t *testing.T) {

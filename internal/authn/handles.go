@@ -29,14 +29,18 @@ var reservedHandles = map[string]bool{
 	// us
 	"sangh": true, "sanghadmin": true, "sanghapp": true, "sanghhelp": true, "sanghofficial": true,
 	"sanghsecurity": true, "sanghsocial": true, "sanghsupport": true, "sanghteam": true,
-	"admin": true, "administrator": true, "help": true, "helpdesk": true, "mod": true, "moderation": true,
-	"moderator": true, "official": true, "owner": true, "root": true, "security": true, "staff": true,
+	"abuse": true, "admin": true, "administrator": true, "admins": true, "contact": true, "help": true, "helpdesk": true,
+	"info": true, "legal": true, "mod": true, "moderation": true, "moderator": true, "moderators": true, "noreply": true,
+	"official": true, "owner": true, "root": true, "security": true, "staff": true,
 	"support": true, "system": true, "team": true,
 
 	// links and routes
 	"about": true, "api": true, "app": true, "auth": true, "groups": true, "handles": true, "healthz": true,
 	"internal": true, "invite": true, "login": true, "me": true, "onboarding": true, "privacy": true,
 	"search": true, "settings": true, "signup": true, "terms": true, "users": true, "www": true,
+
+	// everybody at once
+	"all": true, "everyone": true,
 
 	// what the app or a bug may show in place of a name
 	"deleted": true, "deleteduser": true, "null": true, "undefined": true, "unknown": true,
