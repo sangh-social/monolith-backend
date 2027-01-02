@@ -3,7 +3,7 @@ name: sangh
 
 services:
   postgres:
-    image: postgres:17.12-alpine
+    image: postgres:18.7-alpine
     environment:
       POSTGRES_DB: sangh
       POSTGRES_USER: sangh
@@ -11,7 +11,7 @@ services:
     ports:
       - "127.0.0.1:5432:5432" # reachable from this machine only
     volumes:
-      - postgres:/var/lib/postgresql/data
+      - postgres18:/var/lib/postgresql # the image keeps each version in its own folder
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U sangh -d sangh"]
       interval: 2s
@@ -20,7 +20,7 @@ services:
 
   # For tests, started by `make test`. Its data is in memory and safe to lose.
   postgres-test:
-    image: postgres:17.12-alpine
+    image: postgres:18.7-alpine
     profiles: [test]
     command: postgres -c fsync=off -c full_page_writes=off -c max_connections=300
     environment:
@@ -30,7 +30,7 @@ services:
     ports:
       - "127.0.0.1:5433:5432"
     tmpfs:
-      - /var/lib/postgresql/data
+      - /var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U sangh -d sangh"]
       interval: 1s
@@ -38,4 +38,4 @@ services:
       retries: 40
 
 volumes:
-  postgres:
+  postgres18:

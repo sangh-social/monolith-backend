@@ -599,7 +599,7 @@ Already covered elsewhere: tokens and sessions (9), authorization (10), validati
 | Part | Choice | Why | Not chosen |
 | --- | --- | --- | --- |
 | Services | docker-compose with Postgres; an S3-compatible store joins in Phase 3 (MinIO was the first choice; check it still publishes images) | Presigned POST uploads must work locally as on S3 | LocalStack; a real dev bucket |
-| Postgres | 17 everywhere: compose, tests, Neon | Same behaviour in every environment | Mixed versions (tests used 16) |
+| Postgres | 18 everywhere: compose, tests, Neon | Same behaviour in every environment | Mixed versions (tests used 16) |
 | Queue, schedules, email, push | In-process; emails and pushes printed to the log | No AWS needed | — |
 | Signing in | Email code shown in the log; `make token EMAIL=…` prints an access token, creating the account if needed; dev only | No Google/Apple setup for daily work | — |
 | Hot reload | air | Fast feedback | Manual restarts |
